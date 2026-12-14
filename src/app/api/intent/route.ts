@@ -3,13 +3,12 @@ import { prisma } from '../../../lib/prisma';
 
 export async function POST(req: Request) {
   try {
-    const { walletAddress, intentData, signature } = await req.json();
+    const { walletAddress, intentData, signature, amountWei } = await req.json();
 
     if (!walletAddress || !intentData || !signature) {
       return NextResponse.json({ error: 'Missing required data' }, { status: 400 });
     }
 
-    // 1. Find the User ID associated with this wallet
     const user = await prisma.user.findUnique({
       where: { walletAddress }
     });
@@ -18,7 +17,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'User not found in database' }, { status: 404 });
     }
 
-    // 2. Save the Intent with the Cryptographic Signature (Legal Proof)
     const newProposal = await prisma.proposal.create({
       data: {
         userId: user.id,
@@ -26,7 +24,8 @@ export async function POST(req: Request) {
         targetPrice: intentData.targetPrice,
         description: intentData.description,
         expectedYield: intentData.expectedYield,
-        signature: signature, // The mathematical proof they pushed the button!
+        amount: amountWei ? String(amountWei) : undefined,
+        signature: signature,
         status: 'ACTIVE'
       }
     });
