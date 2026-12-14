@@ -37,13 +37,13 @@ export async function POST(req: Request) {
     let proposal = null;
 
     // Determine intent based on user's current holdings
-    // If they have liquid WLD (or WLD in the vault), they need a SELL intent
+    // If they have liquid WLD (or WLD in the vault), they need a SELL intent (60% active tranche, 40% core WLD hold)
     // If they are parked in USDC, they need a BUY intent
     if (balances.vault > 0 || balances.liquid > 0) {
         proposal = {
             type: "SELL_INTENT",
             targetPrice: `$${upperBand.toFixed(3)}`,
-            description: `Based on current rolling volatility, the statistical ceiling for WLD this week is $${upperBand.toFixed(3)}. Sign this Intent to automatically sell 40% of your WLD to USDC if this target is hit to lock in profit.`,
+            description: `Based on current rolling volatility, the statistical ceiling for WLD this week is $${upperBand.toFixed(3)}. Sign this Intent to automatically sell 60% of your WLD to USDC if this target is hit—locking in profit while keeping 40% in spot WLD.`,
             expectedYield: "12.24% APY (Post-Execution USDC Vault)"
         };
     } else {
