@@ -1,14 +1,14 @@
 import { PrismaClient } from '@prisma/client';
-import { createWalletClient, createPublicClient, http, parseEther } from 'viem';
+import { createWalletClient, createPublicClient, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { worldchain, worldchainSepolia } from 'viem/chains';
 
 const prisma = new PrismaClient();
 
-// 🚨 Relayer Wallet Configuration
+// Relayer & Vault Configuration
 const RELAYER_PRIVATE_KEY = process.env.RELAYER_PRIVATE_KEY;
+const VAULT_ADDRESS = process.env.VAULT_ADDRESS;
 
-// 💰 Dynamic Treasury Address Resolution (supports both variable names)
 const TREASURY_WALLET = 
     process.env.TREASURY_ADDRESS || 
     process.env.TREASURY_WALLET_ADDRESS || 
@@ -22,14 +22,47 @@ const IS_MAINNET = CHAIN_ID === "480";
 const targetChain = IS_MAINNET ? worldchain : worldchainSepolia;
 const RPC_URL = process.env.RPC_URL || (IS_MAINNET ? "https://worldchain-mainnet.g.alchemy.com/public" : undefined);
 
-// Official Token Contracts on World Chain Mainnet (fallback to env if specified)
+// Official Token Contracts on World Chain Mainnet
 const WLD_TOKEN = process.env.WLD_TOKEN_ADDRESS || "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
 const USDC_TOKEN = process.env.USDC_TOKEN_ADDRESS || "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1";
 
-// Validate Relayer Credentials
+const VAULT_ABI = [
+    {
+        inputs: [{ name: "user", type: "address" }],
+        name: "wldBalance",
+        outputs: [{ name: "", type: "uint256" }],
+        stateMutability: "view",
+        type: "function"
+    },
+    {
+        inputs: [{ name: "user", type: "address" }],
+        name: "usdcBalance",
+        outputs: [{ name: "", type: "uint256" }],
+        stateMutability: "view",
+        type: "function"
+    },
+    {
+        inputs: [
+            { name: "user", type: "address" },
+            { name: "isSellWld", type: "bool" },
+            { name: "sellAmount", type: "uint256" },
+            { name: "minBuyAmount", type: "uint256" },
+            { name: "zeroXCallData", type: "bytes" }
+        ],
+        name: "executeWave",
+        outputs: [],
+        stateMutability: "nonpayable",
+        type: "function"
+    }
+];
+
 if (!RELAYER_PRIVATE_KEY || !RELAYER_PRIVATE_KEY.startsWith('0x')) {
     console.error("🚨 CRITICAL ERROR: RELAYER_PRIVATE_KEY is missing or formatted incorrectly in Render!");
-    console.error("Make sure the key is exactly RELAYER_PRIVATE_KEY and the value starts with 0x.");
+    process.exit(1);
+}
+
+if (!VAULT_ADDRESS || !VAULT_ADDRESS.startsWith('0x')) {
+    console.error("🚨 CRITICAL ERROR: VAULT_ADDRESS is missing in Render environment variables!");
     process.exit(1);
 }
 
@@ -87,7 +120,7 @@ async function fetchLiveMarketData() {
     }
 }
 
-// --- The Core Bot Loop (Live Fire Relayer) ---
+// --- The Core Bot Loop (Live Fire Vault Relayer) ---
 async function runMarketAnalysis() {
     console.log(`\n[${new Date().toLocaleTimeString()}] 🤖 WLDguard Relayer Waking Up...`);
     
@@ -106,124 +139,131 @@ async function runMarketAnalysis() {
     console.log(`📈 Upper Target: $${bands.upperBand.toFixed(3)} | 📉 Lower Target: $${bands.lowerBand.toFixed(3)}`);
 
     let triggerHit = false;
-    let action = 'HOLD';
+    let isSellWld = false;
 
     if (livePrice > bands.upperBand) {
         triggerHit = true;
-        action = 'TRIM_INTENT_REACHED';
-        console.log(`⚡ [RELAYER ACTION] WLD Price exceeded Upper Band. Executing all valid Sell Intents at $${livePrice.toFixed(3)}...`);
+        isSellWld = true;
+        console.log(`⚡ [RELAYER ACTION] WLD Price exceeded Upper Band ($${bands.upperBand.toFixed(3)}). Checking vault WLD balances to sell...`);
     } else if (livePrice < bands.lowerBand) {
         triggerHit = true;
-        action = 'BUY_INTENT_REACHED';
-        console.log(`⚡ [RELAYER ACTION] WLD Price dropped below Lower Band. Executing all valid Buy Intents at $${livePrice.toFixed(3)}...`);
+        isSellWld = false;
+        console.log(`⚡ [RELAYER ACTION] WLD Price dropped below Lower Band ($${bands.lowerBand.toFixed(3)}). Checking vault USDC balances to buy WLD...`);
     } else {
         console.log(`🛡️ Market Stable. Scanning for expired user intents and logging passive yield. Returning to sleep.`);
     }
 
-    if (!triggerHit) return; 
+    if (!triggerHit) return;
 
-    // --- Intent Execution ---
     let retries = 3;
     while (retries > 0) {
         try {
             const activeIntents = await prisma.proposal.findMany({
-                where: {
-                    status: 'ACTIVE',
-                    type: action === 'TRIM_INTENT_REACHED' ? 'SELL_INTENT' : 'BUY_INTENT'
-                },
+                where: { status: 'ACTIVE' },
                 include: { user: true }
             });
 
             if (activeIntents.length === 0) {
-                console.log(`📡 No active intents found for ${action}. Waiting for next cycle.`);
+                console.log(`📡 No active vault intents found. Waiting for next cycle.`);
                 return;
             }
 
-            console.log(`📡 Connecting to World Chain (Chain ID: ${CHAIN_ID})... Routing ${activeIntents.length} payload(s) for execution...`);
-            
+            // Deduplicate by user wallet address so each enrolled user executes once per wave
+            const uniqueUsers = new Map();
             for (const intent of activeIntents) {
-                console.log(`⚡ Executing Intent for Wallet: ${intent.user.walletAddress}`);
-                console.log(`🔐 Cryptographic Signature Verified: ${intent.signature ? intent.signature.substring(0, 15) + '...' : 'NONE'}`);
-
-                if (intent.type === 'SELL_INTENT' || intent.type === 'BUY_INTENT') {
-                    console.log(`💸 Injecting 0.1% Swap Fee logic to Treasury: ${TREASURY_WALLET}`);
-                    
-                    try {
-                        const sellTokenAddress = intent.type === 'SELL_INTENT' ? WLD_TOKEN : USDC_TOKEN;
-                        const buyTokenAddress = intent.type === 'SELL_INTENT' ? USDC_TOKEN : WLD_TOKEN;
-
-                        const params = new URLSearchParams({
-                            chainId: parseInt(CHAIN_ID),
-                            sellToken: sellTokenAddress,
-                            buyToken: buyTokenAddress,
-                            sellAmount: intent.amount || parseEther("1").toString(), 
-                            taker: intent.user.walletAddress,
-                            
-                            // v2 Fee Parameters
-                            swapFeeRecipient: TREASURY_WALLET,
-                            swapFeeBps: "10", // 10 bps = 0.1%
-                            swapFeeToken: sellTokenAddress, // MUST match the sellToken
-                        });
-
-                        const response = await fetch(`https://api.0x.org/swap/allowance-holder/quote?${params}`, {
-                            headers: {
-                                "0x-api-key": ZEROX_API_KEY || "",
-                                "0x-chain-id": CHAIN_ID,
-                                "0x-version": "v2" 
-                            }
-                        });
-
-                        if (!response.ok) {
-                            const errorText = await response.text();
-                            console.error(`❌ 0x API Rejected Request (Status ${response.status}): ${errorText}`);
-                            continue;
-                        }
-
-                        const swapQuote = await response.json();
-
-                        if (!swapQuote.transaction) {
-                            console.error(`❌ 0x API Error:`, swapQuote);
-                            continue; 
-                        }
-
-                        // On-Chain Execution
-                        const txHash = await walletClient.sendTransaction({
-                            to: swapQuote.transaction.to,
-                            value: swapQuote.transaction.value ? BigInt(swapQuote.transaction.value) : 0n,
-                            data: swapQuote.transaction.data 
-                        });
-
-                        console.log(`✅ On-Chain Success! TX Hash: ${txHash}`);
-
-                        await prisma.proposal.update({
-                            where: { id: intent.id },
-                            data: { 
-                                status: 'EXECUTED_ON_CHAIN',
-                                description: `Executed on-chain at $${livePrice.toFixed(3)}. TX: ${txHash}`,
-                                targetPrice: intent.targetPrice 
-                            }
-                        });
-
-                    } catch (err) {
-                        console.error(`❌ Swap Execution Error: ${err.message}`);
-                    }
-                }
-
-                if (intent.type === 'YIELD_INTENT') {
-                    console.log(`🏦 Injecting Morpho Referral hook to Treasury: ${TREASURY_WALLET}`);
-                    await prisma.proposal.update({
-                        where: { id: intent.id },
-                        data: { status: 'EXECUTED_ON_CHAIN' }
-                    });
+                if (intent.user?.walletAddress && !uniqueUsers.has(intent.user.walletAddress)) {
+                    uniqueUsers.set(intent.user.walletAddress, intent);
                 }
             }
-            
-            console.log(`🎉 Relayer Cycle Complete. All intents fulfilled securely.`);
-            break; 
-            
+
+            for (const [userWallet, intent] of uniqueUsers.entries()) {
+                try {
+                    const onChainBal = await publicClient.readContract({
+                        address: VAULT_ADDRESS,
+                        abi: VAULT_ABI,
+                        functionName: isSellWld ? 'wldBalance' : 'usdcBalance',
+                        args: [userWallet]
+                    });
+
+                    if (!onChainBal || onChainBal === 0n) {
+                        console.log(`⏭️ Skipping ${userWallet}: 0 ${isSellWld ? 'WLD' : 'USDC'} in vault for this leg.`);
+                        continue;
+                    }
+
+                    const sellTokenAddress = isSellWld ? WLD_TOKEN : USDC_TOKEN;
+                    const buyTokenAddress = isSellWld ? USDC_TOKEN : WLD_TOKEN;
+
+                    console.log(`⚡ Executing ${isSellWld ? 'SELL WLD -> USDC' : 'BUY WLD <- USDC'} for ${userWallet} (Amount: ${onChainBal.toString()})`);
+
+                    const params = new URLSearchParams({
+                        chainId: parseInt(CHAIN_ID),
+                        sellToken: sellTokenAddress,
+                        buyToken: buyTokenAddress,
+                        sellAmount: onChainBal.toString(),
+                        taker: VAULT_ADDRESS,
+                        swapFeeRecipient: TREASURY_WALLET,
+                        swapFeeBps: "10",
+                        swapFeeToken: sellTokenAddress,
+                    });
+
+                    const response = await fetch(`https://api.0x.org/swap/allowance-holder/quote?${params}`, {
+                        headers: {
+                            "0x-api-key": ZEROX_API_KEY || "",
+                            "0x-chain-id": CHAIN_ID,
+                            "0x-version": "v2"
+                        }
+                    });
+
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        console.error(`❌ 0x API Rejected Request (Status ${response.status}): ${errorText}`);
+                        continue;
+                    }
+
+                    const swapQuote = await response.json();
+
+                    if (!swapQuote.transaction || !swapQuote.buyAmount) {
+                        console.error(`❌ 0x API Missing Transaction Data:`, swapQuote);
+                        continue;
+                    }
+
+                    // 2% max slippage protection on-chain
+                    const minBuyAmount = (BigInt(swapQuote.buyAmount) * 98n) / 100n;
+
+                    const txHash = await walletClient.writeContract({
+                        address: VAULT_ADDRESS,
+                        abi: VAULT_ABI,
+                        functionName: 'executeWave',
+                        args: [
+                            userWallet,
+                            isSellWld,
+                            onChainBal,
+                            minBuyAmount,
+                            swapQuote.transaction.data
+                        ]
+                    });
+
+                    console.log(`✅ Vault Wave Executed On-Chain! TX Hash: ${txHash}`);
+
+                    await prisma.proposal.update({
+                        where: { id: intent.id },
+                        data: {
+                            description: `Last wave executed on-chain at $${livePrice.toFixed(3)}. TX: ${txHash}`,
+                            targetPrice: `$${(isSellWld ? bands.lowerBand : bands.upperBand).toFixed(3)}`
+                        }
+                    });
+
+                } catch (err) {
+                    console.error(`❌ Vault Execution Error for ${userWallet}: ${err.message}`);
+                }
+            }
+
+            console.log(`🎉 Relayer Wave Cycle Complete.`);
+            break;
+
         } catch (error) {
             retries -= 1;
-            console.log(`❌ Relayer execution failed:`, error.message);
+            console.log(`❌ Relayer cycle failed:`, error.message);
             if (retries === 0) {
                 console.log(`⚠️ Max retries reached. Will attempt again next cycle.`);
             } else {
@@ -234,7 +274,8 @@ async function runMarketAnalysis() {
 }
 
 console.log("=============================================");
-console.log(`🚀 Starting WLDguard Relayer Engine (Chain ID: ${CHAIN_ID})...`);
+console.log(`🚀 Starting WLDguard Vault Relayer (Chain ID: ${CHAIN_ID})...`);
+console.log(`🏦 Vault Contract: ${VAULT_ADDRESS}`);
 console.log(`🏛️ Active Treasury Target: ${TREASURY_WALLET}`);
 console.log("=============================================");
 
