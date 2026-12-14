@@ -2,7 +2,40 @@
 
 import React, { useState, useEffect } from 'react';
 import { MiniKit } from '@worldcoin/minikit-js';
-import { TrendingUp, Sparkles, History, Loader2, CheckCircle2, Radar } from 'lucide-react'; 
+import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
+
+const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
+const VAULT_ADDRESS = process.env.NEXT_PUBLIC_VAULT_ADDRESS || "";
+
+const ERC20_APPROVE_ABI = [
+  {
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" }
+    ],
+    name: "approve",
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "nonpayable",
+    type: "function"
+  }
+] as const;
+
+const VAULT_ABI = [
+  {
+    inputs: [{ name: "amount", type: "uint256" }],
+    name: "depositWld",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function"
+  },
+  {
+    inputs: [],
+    name: "withdrawAll",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function"
+  }
+] as const;
 
 const AlphaChart = () => {
   const [activePoint, setActivePoint] = useState<number | null>(null);
@@ -92,6 +125,7 @@ export default function Home() {
   const [isLoading, setIsLoading] = useState(false);
   const [isFetchingBalances, setIsFetchingBalances] = useState(true);
   const [authError, setAuthError] = useState("");
+  const [txError, setTxError] = useState("");
   
   const [intentProposal, setIntentProposal] = useState<any>(null);
   const [activeIntent, setActiveIntent] = useState<any>(null);
@@ -124,7 +158,6 @@ export default function Home() {
           if (address) {
             setWalletAddress(address);
             
-            // 1. Fetch Balances
             const balanceRes = await fetch(`/api/balances?address=${address}`);
             if (balanceRes.ok) {
               const data = await balanceRes.json();
@@ -135,14 +168,12 @@ export default function Home() {
               });
             }
 
-            // 2. Fetch Active Intent (Checking if they already signed one)
             const intentRes = await fetch(`/api/intent/active?address=${address}`);
             if (intentRes.ok) {
               const intentData = await intentRes.json();
               setActiveIntent(intentData.proposal || null);
             }
 
-            // 3. Fetch Recent Receipt (Checking for recent executions)
             const receiptRes = await fetch(`/api/intent/receipt?address=${address}`);
             if (receiptRes.ok) {
               const receiptData = await receiptRes.json();
@@ -201,7 +232,6 @@ export default function Home() {
             }
          } else {
             setAuthError(`Wallet rejected auth. Status: ${res?.finalPayload?.status || 'Unknown'}`);
-            console.log("Auth Error Details:", res);
          }
       } else {
          setTimeout(() => { setShowTerms(true); }, 1000);
@@ -249,6 +279,7 @@ export default function Home() {
     if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(50);
     setIsLoading(true);
     setIntentProposal(null);
+    setTxError("");
 
     try {
       const address = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
@@ -275,6 +306,7 @@ export default function Home() {
   const handleSignIntent = async () => {
     if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(50);
     setIsLoading(true);
+    setTxError("");
     try {
       if (!MiniKit.isInstalled()) {
         alert("Hardware bridge missing in web simulator. Please use physical phone.");
@@ -282,12 +314,41 @@ export default function Home() {
         return;
       }
 
-      const result = await MiniKit.commandsAsync.signMessage({
-        message: `WLDguard Pre-Signed Intent\n\nAction: ${intentProposal.type}\nTarget Price: ${intentProposal.targetPrice}\nExpiration: 7 Days\n\nI authorize WLDguard to monitor the market and execute this trade on my behalf when the target price is met.`
+      if (!VAULT_ADDRESS || !VAULT_ADDRESS.startsWith("0x")) {
+        setTxError("Vault contract address not configured in Vercel.");
+        setIsLoading(false);
+        return;
+      }
+
+      // Compute exact 60% active tranche in wei (18 decimals), leaving 40% untouched in wallet
+      const activeWldScaled = Math.floor(balances.liquid * 0.60 * 1_000_000);
+      if (activeWldScaled <= 0) {
+        setTxError("Insufficient liquid WLD balance to allocate a 60% active tranche.");
+        setIsLoading(false);
+        return;
+      }
+      const amountWei = (BigInt(activeWldScaled) * BigInt(10 ** 12)).toString();
+
+      const result = await MiniKit.commandsAsync.sendTransaction({
+        transaction: [
+          {
+            address: WLD_TOKEN_ADDRESS,
+            abi: ERC20_APPROVE_ABI,
+            functionName: 'approve',
+            args: [VAULT_ADDRESS, amountWei]
+          },
+          {
+            address: VAULT_ADDRESS,
+            abi: VAULT_ABI,
+            functionName: 'depositWld',
+            args: [amountWei]
+          }
+        ]
       });
 
-      if (result?.finalPayload?.status === "success") {
-        const cryptographicSignature = result.finalPayload.signature;
+      const payload: any = result?.finalPayload;
+      if (payload?.status === "success") {
+        const txProof = payload.transaction_id || payload.userOpHash || "onchain_vault_deposit";
         
         await fetch('/api/intent', {
             method: 'POST',
@@ -295,17 +356,52 @@ export default function Home() {
             body: JSON.stringify({
                 walletAddress: MiniKit.walletAddress || localStorage.getItem('wldguard_address'),
                 intentData: intentProposal,
-                signature: cryptographicSignature
+                signature: txProof,
+                amountWei: amountWei
             })
         });
 
-        // UI Upgrade: Instantly flip them to the Active Monitoring state
         setActiveIntent(intentProposal);
-        setSuccessMsg("Success! Your Intent is cryptographically signed and registered. WLDguard is monitoring the market.");
+        setSuccessMsg(`Success! ${(balances.liquid * 0.60).toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${(balances.liquid * 0.40).toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
+      } else {
+        setTxError(`Transaction not completed (${payload?.error_code || payload?.status || 'rejected'}).`);
       }
-    } catch (error) {
-      console.error("Signing error:", error);
+    } catch (error: any) {
+      console.error("Vault deposit error:", error);
+      setTxError(`Transaction error: ${error.message}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleWithdrawVault = async () => {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(50);
+    setIsLoading(true);
+    setTxError("");
+    try {
+      if (!MiniKit.isInstalled() || !VAULT_ADDRESS) return;
+
+      const result = await MiniKit.commandsAsync.sendTransaction({
+        transaction: [
+          {
+            address: VAULT_ADDRESS,
+            abi: VAULT_ABI,
+            functionName: 'withdrawAll',
+            args: []
+          }
+        ]
+      });
+
+      const payload: any = result?.finalPayload;
+      if (payload?.status === "success") {
+        setActiveIntent(null);
+        setSuccessMsg("Withdrawn! 100% of your active vault WLD and USDC has been returned to your World App wallet.");
+      } else {
+        setTxError(`Withdrawal not completed (${payload?.error_code || payload?.status || 'rejected'}).`);
+      }
+    } catch (error: any) {
+      setTxError(`Withdrawal error: ${error.message}`);
     } finally {
       setIsLoading(false);
     }
@@ -348,7 +444,7 @@ export default function Home() {
 
       <div className="w-full max-w-md w-full">
         
-        {/* STATE 1: THE STOREFRONT (Logged out, no terms shown yet) */}
+        {/* STATE 1: THE STOREFRONT */}
         {!showTerms && !isVerified && (
           <div className="animate-in fade-in duration-500 flex flex-col items-center">
             <div className="w-full">
@@ -402,7 +498,7 @@ export default function Home() {
           </div>
         )}
 
-        {/* STATE 2: TERMS OF SERVICE (Logged in, but Terms not accepted) */}
+        {/* STATE 2: TERMS OF SERVICE */}
         {showTerms && !isVerified && (
            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-3xl p-6 shadow-2xl animate-in zoom-in-95 duration-300">
@@ -419,13 +515,13 @@ export default function Home() {
                     }}
                  >
                     <p className="font-bold text-white">1. Nature of the Service</p>
-                    <p>WLDguard is a non-custodial software interface. We do not hold, control, or have access to your funds.</p>
+                    <p>WLDguard is a non-custodial software interface. You retain full ownership and instant withdrawal rights over any tokens allocated to your WLDguard Vault position.</p>
                     
                     <p className="font-bold text-white mt-4">2. No Investment Advice</p>
                     <p>WLDguard provides impersonal, mathematically derived quantitative signals based on rolling market volatility. WLDguard does not provide personalized financial advice. You retain 100% discretion and must explicitly authorize every Intent.</p>
                     
                     <p className="font-bold text-white mt-4">3. Assumption of Risk</p>
-                    <p>Cryptocurrency markets are highly volatile. By authorizing WLDguard to monitor and route your assets to decentralized exchanges (DEXs) or protocols, you acknowledge smart contract risks. WLDguard is not liable for financial losses.</p>
+                    <p>Cryptocurrency markets are highly volatile. By authorizing WLDguard to monitor and route your active tranche to decentralized exchanges (DEXs) or protocols, you acknowledge smart contract risks. WLDguard is not liable for financial losses.</p>
                     
                     <p className="text-xs text-slate-500 italic mt-6">*Scroll to the bottom to accept.</p>
                  </div>
@@ -445,7 +541,7 @@ export default function Home() {
            </div>
         )}
 
-        {/* STATE 3: THE PRIVATE DASHBOARD (Logged In) */}
+        {/* STATE 3: THE PRIVATE DASHBOARD */}
         {isVerified && (
           <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-5">
             
@@ -479,10 +575,16 @@ export default function Home() {
             </div>
 
             <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl shadow-2xl relative overflow-hidden">
+              {txError && (
+                <p className="text-center text-xs text-red-400 mb-4 bg-red-950/50 p-2.5 rounded-xl border border-red-900/50">
+                  {txError}
+                </p>
+              )}
+
               {successMsg ? (
                 <div className="text-center py-6 animate-in zoom-in duration-300">
                   <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto mb-4 text-3xl border border-emerald-500/30">✓</div>
-                  <h3 className="text-lg font-bold text-emerald-400 mb-2">Intent Authorized</h3>
+                  <h3 className="text-lg font-bold text-emerald-400 mb-2">Vault Active</h3>
                   <p className="text-sm text-slate-300 mb-6">{successMsg}</p>
                   <button 
                     onClick={() => setSuccessMsg("")}
@@ -492,7 +594,6 @@ export default function Home() {
                   </button>
                 </div>
               ) : recentReceipt ? (
-                /* NEW UI: THE SUCCESS RECEIPT */
                 <div className="relative z-10 animate-in slide-in-from-bottom-4 text-center py-2">
                   <div className="w-16 h-16 bg-blue-500/20 text-blue-400 rounded-full flex items-center justify-center mx-auto mb-4 border border-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.5)]">
                     <History size={32} />
@@ -521,16 +622,15 @@ export default function Home() {
                   </button>
                 </div>
               ) : activeIntent ? (
-                /* NEW UI: THE ACTIVE RADAR STATE */
                 <div className="relative z-10 animate-in slide-in-from-bottom-4">
-                  <div className="bg-emerald-950/20 border border-emerald-500/30 p-5 rounded-2xl mb-2 shadow-inner">
+                  <div className="bg-emerald-950/20 border border-emerald-500/30 p-5 rounded-2xl mb-4 shadow-inner">
                     <div className="flex justify-between items-center mb-4 border-b border-emerald-900/50 pb-3">
                       <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-2">
                         <Radar size={16} className="animate-pulse" />
                         Active Monitoring
                       </span>
                       <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-1 rounded font-mono">
-                        Standby
+                        60/40 Live
                       </span>
                     </div>
                     
@@ -540,15 +640,22 @@ export default function Home() {
                     </div>
 
                     <p className="text-xs text-slate-400 leading-relaxed font-medium">
-                      WLDguard is actively monitoring the World Chain. Your {activeIntent.type === 'SELL_INTENT' ? 'sell' : 'buy'} intent will automatically execute if this mathematical threshold is reached.
+                      WLDguard is actively monitoring World Chain. Your 60% active tranche will automatically swap if this mathematical threshold is reached, while 40% stays in spot WLD.
                     </p>
                   </div>
+
+                  <button 
+                    onClick={handleWithdrawVault}
+                    disabled={isLoading}
+                    className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold py-2.5 rounded-xl transition-all border border-slate-700"
+                  >
+                    {isLoading ? 'Withdrawing...' : 'Withdraw Active Vault Funds to Wallet'}
+                  </button>
                 </div>
               ) : !intentProposal ? (
-                /* STANDARD GENERATOR STATE */
                 <div className="relative z-10">
                   <h2 className="text-xl font-semibold mb-4 text-slate-100">Set Next Target</h2>
-                  <p className="text-sm text-slate-400 mb-5">Your assets are currently parked in high-yield vaults. Ask the AI to forecast your next execution target.</p>
+                  <p className="text-sm text-slate-400 mb-5">Allocate 60% of your WLD to automated Bollinger Band execution while keeping 40% in spot WLD.</p>
                   <button 
                     onClick={handleFetchIntent}
                     disabled={isLoading || isFetchingBalances}
@@ -559,13 +666,12 @@ export default function Home() {
                   </button>
                 </div>
               ) : (
-                /* SIGNATURE APPROVAL STATE */
                 <div className="relative z-10 animate-in slide-in-from-bottom-4">
                   <div className="bg-black/40 p-5 rounded-2xl border border-blue-500/30 mb-6">
                     <div className="flex justify-between items-center mb-4 border-b border-slate-800 pb-3">
-                      <span className="text-xs font-bold text-blue-400 uppercase tracking-widest">Proposed Intent</span>
+                      <span className="text-xs font-bold text-blue-400 uppercase tracking-widest">Proposed 60/40 Intent</span>
                       <span className="text-xs bg-slate-800 text-slate-300 px-2 py-1 rounded font-mono">
-                        Expires: 7 Days
+                        Non-Custodial
                       </span>
                     </div>
                     
@@ -579,8 +685,10 @@ export default function Home() {
                     </p>
                     
                     <div className="bg-slate-800/50 p-3 rounded-xl">
-                       <span className="text-[10px] text-slate-400 uppercase tracking-wider block mb-1">Post-Execution Status</span>
-                       <span className="text-xs font-mono text-emerald-400">{intentProposal.expectedYield}</span>
+                       <span className="text-[10px] text-slate-400 uppercase tracking-wider block mb-1">Allocation Split</span>
+                       <span className="text-xs font-mono text-emerald-400">
+                         Active: {(balances.liquid * 0.60).toFixed(4)} WLD (60%) • Core Spot: {(balances.liquid * 0.40).toFixed(4)} WLD (40%)
+                       </span>
                     </div>
                   </div>
                   
@@ -590,7 +698,7 @@ export default function Home() {
                     className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-800 py-4 rounded-xl font-bold transition-all shadow-lg active:scale-95 text-lg flex items-center justify-center gap-2"
                   >
                      {isLoading && <Loader2 size={18} className="animate-spin" />}
-                     {isLoading ? 'Signing...' : 'Sign & Authorize Intent'}
+                     {isLoading ? 'Confirming in World App...' : 'Activate 60/40 Vault'}
                   </button>
                   <button 
                     onClick={() => setIntentProposal(null)}
