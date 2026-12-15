@@ -6,9 +6,11 @@ import { TrendingUp, History, Loader2, Radar } from 'lucide-react';
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
-const VAULT_ADDRESS = (
-  process.env.NEXT_PUBLIC_VAULT_ADDRESS || "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
-).trim();
+const rawVault = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").replace(/['"\s]/g, "");
+const VAULT_ADDRESS =
+  rawVault.startsWith("0x") && rawVault.length === 42
+    ? rawVault
+    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9";
 
 const ERC20_APPROVE_ABI = [
   {
@@ -21,7 +23,7 @@ const ERC20_APPROVE_ABI = [
     stateMutability: "nonpayable",
     type: "function"
   }
-] as const;
+];
 
 const VAULT_ABI = [
   {
@@ -38,7 +40,7 @@ const VAULT_ABI = [
     stateMutability: "nonpayable",
     type: "function"
   }
-] as const;
+];
 
 async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   const cleanAddr = walletAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
@@ -54,8 +56,23 @@ async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
     })
   });
   const json = await res.json();
-  if (!json?.result || json.result === "0x") return 0n;
+  if (!json?.result || json.result === "0x") return BigInt(0);
   return BigInt(json.result);
+}
+
+async function checkContractExists(contractAddress: string): Promise<boolean> {
+  const res = await fetch(WORLDCHAIN_RPC, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "eth_getCode",
+      params: [contractAddress, "latest"]
+    })
+  });
+  const json = await res.json();
+  return Boolean(json?.result && json.result !== "0x" && json.result.length > 4);
 }
 
 const AlphaChart = () => {
@@ -348,10 +365,17 @@ export default function Home() {
         return;
       }
 
-      const onChainWei = await fetchOnChainWldWei(activeAddress);
-      const activeWei = (onChainWei * 60n) / 100n;
+      const vaultDeployed = await checkContractExists(VAULT_ADDRESS);
+      if (!vaultDeployed) {
+        setTxError(`Vault ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} has no bytecode on World Chain Mainnet (480).`);
+        setIsLoading(false);
+        return;
+      }
 
-      if (activeWei <= 0n) {
+      const onChainWei = await fetchOnChainWldWei(activeAddress);
+      const activeWei = (onChainWei * BigInt(60)) / BigInt(100);
+
+      if (activeWei <= BigInt(0)) {
         setTxError(`Insufficient on-chain WLD (${Number(onChainWei) / 1e18} WLD) in ${activeAddress.slice(0, 6)}...${activeAddress.slice(-4)}.`);
         setIsLoading(false);
         return;
@@ -359,8 +383,6 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
-      // Direct ERC-20 approve + depositWld on WLDguardVault (0x3319e3e0...CFe9),
-      // supported natively by World MiniKit v2 without Permit2 intermediary.
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
