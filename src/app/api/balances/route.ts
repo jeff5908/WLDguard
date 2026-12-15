@@ -51,29 +51,11 @@ const publicClient = createPublicClient({
 });
 
 async function fetchLiveWldPriceUsd(): Promise<number> {
+  // 1. Contract-indexed spot price via GeckoTerminal (World Chain)
   try {
     const res = await fetch(
-      `https://api.dexscreener.com/latest/dex/tokens/${WLD_ADDRESS}`,
-      { next: { revalidate: 15 } }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const pairs = Array.isArray(data?.pairs) ? data.pairs : [];
-      const worldPairs = pairs.filter((p: any) => p.chainId === "worldchain");
-      const best = (worldPairs.length > 0 ? worldPairs : pairs).sort(
-        (a: any, b: any) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0)
-      )[0];
-      const price = Number(best?.priceUsd || 0);
-      if (price > 0) return price;
-    }
-  } catch {
-    // Fall through to secondary feed
-  }
-
-  try {
-    const res = await fetch(
-      `https://api.geckoterminal.com/api/v2/simple/networks/world-chain/token_price/${WLD_ADDRESS}`,
-      { next: { revalidate: 15 } }
+      `https://api.geckoterminal.com/api/v2/simple/networks/world-chain/token_price/${WLD_ADDRESS.toLowerCase()}`,
+      { cache: "no-store" }
     );
     if (res.ok) {
       const data = await res.json();
@@ -83,7 +65,32 @@ async function fetchLiveWldPriceUsd(): Promise<number> {
       if (price > 0) return price;
     }
   } catch {
-    // Return 0 if both price feeds are temporarily unreachable
+    // Fall through to DexScreener
+  }
+
+  // 2. DexScreener fallback: strictly require WLD as baseToken (never quoteToken)
+  try {
+    const res = await fetch(
+      `https://api.dexscreener.com/latest/dex/tokens/${WLD_ADDRESS}`,
+      { cache: "no-store" }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const pairs = Array.isArray(data?.pairs) ? data.pairs : [];
+      const wldBasePairs = pairs.filter(
+        (p: any) =>
+          p.chainId === "worldchain" &&
+          p?.baseToken?.address?.toLowerCase() === WLD_ADDRESS.toLowerCase() &&
+          ["USDC", "USDC.e", "USDT", "WETH"].includes(p?.quoteToken?.symbol)
+      );
+      const best = wldBasePairs.sort(
+        (a: any, b: any) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0)
+      )[0];
+      const price = Number(best?.priceUsd || 0);
+      if (price > 0) return price;
+    }
+  } catch {
+    // Return 0 if both feeds are temporarily unreachable
   }
 
   return 0;
