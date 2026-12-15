@@ -3,7 +3,7 @@ import { prisma } from '../../../lib/prisma';
 
 export async function POST(req: Request) {
   try {
-    const { walletAddress, intentData, signature, amountWei } = await req.json();
+    const { walletAddress, intentData, signature } = await req.json();
 
     if (!walletAddress || !intentData || !signature) {
       return NextResponse.json({ error: 'Missing required data' }, { status: 400 });
@@ -26,7 +26,6 @@ export async function POST(req: Request) {
       });
     }
 
-    // Mark any older ACTIVE intents as SUPERSEDED before saving the new one
     await prisma.proposal.updateMany({
       where: { userId: user.id, status: 'ACTIVE' },
       data: { status: 'SUPERSEDED' }
@@ -39,7 +38,6 @@ export async function POST(req: Request) {
         targetPrice: intentData.targetPrice,
         description: intentData.description,
         expectedYield: intentData.expectedYield,
-        amount: amountWei ? String(amountWei) : undefined,
         signature: signature,
         status: 'ACTIVE'
       }
