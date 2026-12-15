@@ -2,50 +2,48 @@
 
 import React, { useState, useEffect } from 'react';
 import { MiniKit } from '@worldcoin/minikit-js';
-import { encodeFunctionData } from 'viem';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
-const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
-const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3" as const;
+const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const rawVault = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").replace(/['"\s]/g, "");
-const VAULT_ADDRESS = (
+const VAULT_ADDRESS =
   rawVault.startsWith("0x") && rawVault.length === 42
     ? rawVault
-    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
-) as `0x${string}`;
+    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9";
 
 const PERMIT2_APPROVE_ABI = [
   {
-    name: "approve",
-    type: "function",
-    stateMutability: "nonpayable",
     inputs: [
       { name: "token", type: "address" },
       { name: "spender", type: "address" },
       { name: "amount", type: "uint160" },
       { name: "expiration", type: "uint48" }
     ],
-    outputs: []
+    name: "approve",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function"
   }
-] as const;
+];
 
 const VAULT_ABI = [
   {
-    name: "depositWldPermit2",
-    type: "function",
-    stateMutability: "nonpayable",
     inputs: [{ name: "amount", type: "uint256" }],
-    outputs: []
+    name: "depositWldPermit2",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function"
   },
   {
-    name: "withdrawAll",
-    type: "function",
-    stateMutability: "nonpayable",
     inputs: [],
-    outputs: []
+    name: "withdrawAll",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function"
   }
-] as const;
+];
 
 async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   const cleanAddr = walletAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
@@ -234,16 +232,17 @@ export default function Home() {
          const nonce = crypto?.randomUUID?.()?.replace(/-/g, "") || "1234567890abcdef";
          const reqId = crypto?.randomUUID?.() || Date.now().toString(); 
          
-         const res = await MiniKit.commandsAsync.walletAuth({
+         const res: any = await MiniKit.commandsAsync.walletAuth({
             nonce: nonce,
             requestId: reqId,
             expirationTime: new Date(new Date().getTime() + 7 * 24 * 60 * 60 * 1000),
             notBefore: new Date(new Date().getTime() - 24 * 60 * 60 * 1000),
             statement: 'Sign in to WLDguard to authorize Intents.'
          });
-         
-         if (res?.finalPayload?.status === 'success') {
-            const address = MiniKit.walletAddress || res.finalPayload.address;
+
+         const authData = res?.data || res?.finalPayload;
+         if (authData?.status === 'success') {
+            const address = MiniKit.walletAddress || authData.address;
             if (address) {
                 localStorage.setItem('wldguard_address', address);
                 setWalletAddress(address);
@@ -265,7 +264,7 @@ export default function Home() {
                 setAuthError("Auth succeeded, but World App didn't return an address.");
             }
          } else {
-            setAuthError(`Wallet rejected auth. Status: ${res?.finalPayload?.status || 'Unknown'}`);
+            setAuthError(`Wallet rejected auth. Status: ${authData?.status || 'Unknown'}`);
          }
       } else {
          setTimeout(() => { setShowTerms(true); }, 1000);
@@ -366,29 +365,20 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
-      const approveData = encodeFunctionData({
-        abi: PERMIT2_APPROVE_ABI,
-        functionName: "approve",
-        args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, activeWei, 0]
-      });
-
-      const depositData = encodeFunctionData({
-        abi: VAULT_ABI,
-        functionName: "depositWldPermit2",
-        args: [activeWei]
-      });
-
-      // Official MiniKit v2 sendTransaction schema (chainId: 480 + transactions[{ to, data }])
+      // MiniKit 2.0.3 Permit2 Allowance Transfer (transaction: [...] array)
       const result: any = await MiniKit.commandsAsync.sendTransaction({
-        chainId: 480,
-        transactions: [
+        transaction: [
           {
-            to: PERMIT2_ADDRESS,
-            data: approveData
+            address: PERMIT2_ADDRESS,
+            abi: PERMIT2_APPROVE_ABI,
+            functionName: 'approve',
+            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, 0]
           },
           {
-            to: VAULT_ADDRESS,
-            data: depositData
+            address: VAULT_ADDRESS,
+            abi: VAULT_ABI,
+            functionName: 'depositWldPermit2',
+            args: [amountWei]
           }
         ]
       });
@@ -431,18 +421,13 @@ export default function Home() {
     try {
       if (!MiniKit.isInstalled() || !VAULT_ADDRESS) return;
 
-      const withdrawData = encodeFunctionData({
-        abi: VAULT_ABI,
-        functionName: "withdrawAll",
-        args: []
-      });
-
       const result: any = await MiniKit.commandsAsync.sendTransaction({
-        chainId: 480,
-        transactions: [
+        transaction: [
           {
-            to: VAULT_ADDRESS,
-            data: withdrawData
+            address: VAULT_ADDRESS,
+            abi: VAULT_ABI,
+            functionName: 'withdrawAll',
+            args: []
           }
         ]
       });
