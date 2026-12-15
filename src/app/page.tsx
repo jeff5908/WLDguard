@@ -5,19 +5,17 @@ import { MiniKit } from '@worldcoin/minikit-js';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
-const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
-const VAULT_ADDRESS = process.env.NEXT_PUBLIC_VAULT_ADDRESS || "";
+const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
+const VAULT_ADDRESS = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").trim();
 
-const PERMIT2_APPROVE_ABI = [
+const ERC20_APPROVE_ABI = [
   {
     inputs: [
-      { name: "token", type: "address" },
       { name: "spender", type: "address" },
-      { name: "amount", type: "uint160" },
-      { name: "expiration", type: "uint48" }
+      { name: "amount", type: "uint256" }
     ],
     name: "approve",
-    outputs: [],
+    outputs: [{ name: "", type: "bool" }],
     stateMutability: "nonpayable",
     type: "function"
   }
@@ -26,7 +24,7 @@ const PERMIT2_APPROVE_ABI = [
 const VAULT_ABI = [
   {
     inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWldPermit2",
+    name: "depositWld",
     outputs: [],
     stateMutability: "nonpayable",
     type: "function"
@@ -39,6 +37,24 @@ const VAULT_ABI = [
     type: "function"
   }
 ] as const;
+
+async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
+  const cleanAddr = walletAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
+  const callData = `0x70a08231${cleanAddr}`;
+  const res = await fetch(WORLDCHAIN_RPC, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "eth_call",
+      params: [{ to: WLD_TOKEN_ADDRESS, data: callData }, "latest"]
+    })
+  });
+  const json = await res.json();
+  if (!json?.result || json.result === "0x") return 0n;
+  return BigInt(json.result);
+}
 
 const AlphaChart = () => {
   const [activePoint, setActivePoint] = useState<number | null>(null);
@@ -161,15 +177,22 @@ export default function Home() {
           if (address) {
             setWalletAddress(address);
             
+            // Read true on-chain WLD balance so UI and deposit math always match Mainnet
+            const onChainWei = await fetchOnChainWldWei(address);
+            const onChainLiquid = Number(onChainWei) / 1e18;
+
+            let vaultVal = 0;
             const balanceRes = await fetch(`/api/balances?address=${address}`);
             if (balanceRes.ok) {
               const data = await balanceRes.json();
-              setBalances({
-                liquid: data.liquid || 0,
-                vault: data.vault || 0,
-                total: (data.liquid || 0) + (data.vault || 0)
-              });
+              vaultVal = data.vault || 0;
             }
+
+            setBalances({
+              liquid: onChainLiquid,
+              vault: vaultVal,
+              total: onChainLiquid + vaultVal
+            });
 
             const intentRes = await fetch(`/api/intent/active?address=${address}`);
             if (intentRes.ok) {
@@ -323,29 +346,37 @@ export default function Home() {
         return;
       }
 
-      // Compute exact 60% active tranche in wei with a 100-wei rounding safety margin
-      const activeWldScaled = Math.floor(balances.liquid * 0.60 * 1_000_000);
-      if (activeWldScaled <= 0) {
-        setTxError("Insufficient liquid WLD balance to allocate a 60% active tranche.");
+      const activeAddress = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
+      if (!activeAddress) {
+        setTxError("Wallet address not found. Please reconnect.");
         setIsLoading(false);
         return;
       }
-      const rawWei = BigInt(activeWldScaled) * BigInt(10 ** 12);
-      const amountWei = (rawWei > 1000n ? rawWei - 100n : rawWei).toString();
 
-      // Permit2 Allowance Transfer bundle (recommended by World MiniKit)
+      // Compute exact 60% active tranche directly from live on-chain wei
+      const onChainWei = await fetchOnChainWldWei(activeAddress);
+      const activeWei = (onChainWei * 60n) / 100n;
+
+      if (activeWei <= 0n) {
+        setTxError("Insufficient on-chain WLD balance in World App wallet.");
+        setIsLoading(false);
+        return;
+      }
+
+      const amountWei = activeWei.toString();
+
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
-            address: PERMIT2_ADDRESS,
-            abi: PERMIT2_APPROVE_ABI,
+            address: WLD_TOKEN_ADDRESS,
+            abi: ERC20_APPROVE_ABI,
             functionName: 'approve',
-            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, 0]
+            args: [VAULT_ADDRESS, amountWei]
           },
           {
             address: VAULT_ADDRESS,
             abi: VAULT_ABI,
-            functionName: 'depositWldPermit2',
+            functionName: 'depositWld',
             args: [amountWei]
           }
         ]
@@ -359,15 +390,17 @@ export default function Home() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                walletAddress: MiniKit.walletAddress || localStorage.getItem('wldguard_address'),
+                walletAddress: activeAddress,
                 intentData: intentProposal,
                 signature: txProof,
                 amountWei: amountWei
             })
         });
 
+        const depositedWld = Number(activeWei) / 1e18;
+        const retainedWld = Number(onChainWei - activeWei) / 1e18;
         setActiveIntent(intentProposal);
-        setSuccessMsg(`Success! ${(balances.liquid * 0.60).toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${(balances.liquid * 0.40).toFixed(4)} WLD (40%) stays in your wallet.`);
+        setSuccessMsg(`Success! ${depositedWld.toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${retainedWld.toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
       } else {
         setTxError(`Transaction not completed (${payload?.error_code || payload?.status || 'rejected'}).`);
