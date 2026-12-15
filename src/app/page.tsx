@@ -7,20 +7,9 @@ import { TrendingUp, History, Loader2, Radar } from 'lucide-react';
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
 const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
-const VAULT_ADDRESS = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").trim();
-
-const ERC20_APPROVE_ABI = [
-  {
-    inputs: [
-      { name: "spender", type: "address" },
-      { name: "amount", type: "uint256" }
-    ],
-    name: "approve",
-    outputs: [{ name: "", type: "bool" }],
-    stateMutability: "nonpayable",
-    type: "function"
-  }
-] as const;
+const VAULT_ADDRESS = (
+  process.env.NEXT_PUBLIC_VAULT_ADDRESS || "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
+).trim();
 
 const PERMIT2_APPROVE_ABI = [
   {
@@ -46,13 +35,6 @@ const VAULT_ABI = [
     type: "function"
   },
   {
-    inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWld",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
-  },
-  {
     inputs: [],
     name: "withdrawAll",
     outputs: [],
@@ -70,25 +52,6 @@ async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
-      method: "eth_call",
-      params: [{ to: WLD_TOKEN_ADDRESS, data: callData }, "latest"]
-    })
-  });
-  const json = await res.json();
-  if (!json?.result || json.result === "0x") return 0n;
-  return BigInt(json.result);
-}
-
-async function fetchPermit2TokenAllowance(ownerAddress: string): Promise<bigint> {
-  const cleanOwner = ownerAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
-  const cleanSpender = PERMIT2_ADDRESS.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
-  const callData = `0xdd62ed3e${cleanOwner}${cleanSpender}`;
-  const res = await fetch(WORLDCHAIN_RPC, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 2,
       method: "eth_call",
       params: [{ to: WLD_TOKEN_ADDRESS, data: callData }, "latest"]
     })
@@ -381,12 +344,6 @@ export default function Home() {
         return;
       }
 
-      if (!VAULT_ADDRESS || !VAULT_ADDRESS.startsWith("0x")) {
-        setTxError("Vault contract address not configured in Vercel.");
-        setIsLoading(false);
-        return;
-      }
-
       const activeAddress = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
       if (!activeAddress) {
         setTxError("Wallet address not found. Please reconnect.");
@@ -404,43 +361,24 @@ export default function Home() {
       }
 
       const amountWei = activeWei.toString();
-      const permit2Allowance = await fetchPermit2TokenAllowance(activeAddress);
-      const validExpiration = Math.floor(Date.now() / 1000) + 3600;
 
-      // Use Permit2 AllowanceTransfer with valid future expiration if WLD->Permit2 allowance is present;
-      // otherwise fall back cleanly to standard ERC-20 approve + depositWld.
-      const txBundle = permit2Allowance >= activeWei
-        ? [
-            {
-              address: PERMIT2_ADDRESS,
-              abi: PERMIT2_APPROVE_ABI,
-              functionName: 'approve',
-              args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, validExpiration]
-            },
-            {
-              address: VAULT_ADDRESS,
-              abi: VAULT_ABI,
-              functionName: 'depositWldPermit2',
-              args: [amountWei]
-            }
-          ]
-        : [
-            {
-              address: WLD_TOKEN_ADDRESS,
-              abi: ERC20_APPROVE_ABI,
-              functionName: 'approve',
-              args: [VAULT_ADDRESS, amountWei]
-            },
-            {
-              address: VAULT_ADDRESS,
-              abi: VAULT_ABI,
-              functionName: 'depositWld',
-              args: [amountWei]
-            }
-          ];
-
+      // World MiniKit Permit2 Allowance Transfer:
+      // World App auto-approves WLD to Permit2 during execution; expiration MUST be "0".
       const result = await MiniKit.commandsAsync.sendTransaction({
-        transaction: txBundle
+        transaction: [
+          {
+            address: PERMIT2_ADDRESS,
+            abi: PERMIT2_APPROVE_ABI,
+            functionName: 'approve',
+            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, "0"]
+          },
+          {
+            address: VAULT_ADDRESS,
+            abi: VAULT_ABI,
+            functionName: 'depositWldPermit2',
+            args: [amountWei]
+          }
+        ]
       });
 
       const payload: any = result?.finalPayload;
