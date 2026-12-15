@@ -5,6 +5,7 @@ import { MiniKit } from '@worldcoin/minikit-js';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const rawVault = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").replace(/['"\s]/g, "");
 const VAULT_ADDRESS =
@@ -12,14 +13,16 @@ const VAULT_ADDRESS =
     ? rawVault
     : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9";
 
-const ERC20_APPROVE_ABI = [
+const PERMIT2_APPROVE_ABI = [
   {
     inputs: [
+      { name: "token", type: "address" },
       { name: "spender", type: "address" },
-      { name: "amount", type: "uint256" }
+      { name: "amount", type: "uint160" },
+      { name: "expiration", type: "uint48" }
     ],
     name: "approve",
-    outputs: [{ name: "", type: "bool" }],
+    outputs: [],
     stateMutability: "nonpayable",
     type: "function"
   }
@@ -28,7 +31,7 @@ const ERC20_APPROVE_ABI = [
 const VAULT_ABI = [
   {
     inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWld",
+    name: "depositWldPermit2",
     outputs: [],
     stateMutability: "nonpayable",
     type: "function"
@@ -58,21 +61,6 @@ async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   const json = await res.json();
   if (!json?.result || json.result === "0x") return BigInt(0);
   return BigInt(json.result);
-}
-
-async function checkContractExists(contractAddress: string): Promise<boolean> {
-  const res = await fetch(WORLDCHAIN_RPC, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "eth_getCode",
-      params: [contractAddress, "latest"]
-    })
-  });
-  const json = await res.json();
-  return Boolean(json?.result && json.result !== "0x" && json.result.length > 4);
 }
 
 const AlphaChart = () => {
@@ -365,13 +353,6 @@ export default function Home() {
         return;
       }
 
-      const vaultDeployed = await checkContractExists(VAULT_ADDRESS);
-      if (!vaultDeployed) {
-        setTxError(`Vault ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} has no bytecode on World Chain Mainnet (480).`);
-        setIsLoading(false);
-        return;
-      }
-
       const onChainWei = await fetchOnChainWldWei(activeAddress);
       const activeWei = (onChainWei * BigInt(60)) / BigInt(100);
 
@@ -383,18 +364,20 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
+      // World MiniKit Permit2 Allowance Transfer (Recommended):
+      // World App auto-approves WLD to Permit2; expiration MUST be "0".
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
-            address: WLD_TOKEN_ADDRESS,
-            abi: ERC20_APPROVE_ABI,
+            address: PERMIT2_ADDRESS,
+            abi: PERMIT2_APPROVE_ABI,
             functionName: 'approve',
-            args: [VAULT_ADDRESS, amountWei]
+            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, "0"]
           },
           {
             address: VAULT_ADDRESS,
             abi: VAULT_ABI,
-            functionName: 'depositWld',
+            functionName: 'depositWldPermit2',
             args: [amountWei]
           }
         ]
