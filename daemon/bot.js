@@ -275,6 +275,7 @@ async function runMarketAnalysis() {
 
 console.log("=============================================");
 console.log(`🚀 Starting WLDguard Vault Relayer (Chain ID: ${CHAIN_ID})...`);
+console.log(`🔑 Relayer Address: ${account.address}`);
 console.log(`🏦 Vault Contract: ${VAULT_ADDRESS}`);
 console.log(`🏛️ Active Treasury Target: ${TREASURY_WALLET}`);
 console.log("=============================================");
