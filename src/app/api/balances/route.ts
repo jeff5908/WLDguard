@@ -29,16 +29,10 @@ const ERC20_ABI = parseAbi([
   "function balanceOf(address account) external view returns (uint256)"
 ]);
 
-const WLD_GETTER_CANDIDATES = [
-  parseAbi(["function wldBalances(address user) external view returns (uint256)"]),
-  parseAbi(["function balances(address user) external view returns (uint256)"]),
-  parseAbi(["function userWldBalance(address user) external view returns (uint256)"])
-] as const;
-
-const USDC_GETTER_CANDIDATES = [
-  parseAbi(["function usdcBalances(address user) external view returns (uint256)"]),
-  parseAbi(["function userUsdcBalance(address user) external view returns (uint256)"])
-] as const;
+const VAULT_PER_USER_ABI = parseAbi([
+  "function wldBalance(address user) external view returns (uint256)",
+  "function usdcBalance(address user) external view returns (uint256)"
+]);
 
 const publicClient = createPublicClient({
   chain: worldchain,
@@ -96,36 +90,6 @@ async function fetchLiveWldPriceUsd(): Promise<number> {
   return 0;
 }
 
-async function readVaultTokenWei(
-  userAddress: `0x${string}`,
-  tokenAddress: `0x${string}`,
-  candidates: readonly any[]
-): Promise<bigint> {
-  for (const abi of candidates) {
-    try {
-      const fnName = abi[0].name;
-      const result = await publicClient.readContract({
-        address: WLDGUARD_VAULT,
-        abi,
-        functionName: fnName,
-        args: [userAddress]
-      });
-      if (typeof result === "bigint" && result > BigInt(0)) {
-        return result;
-      }
-    } catch {
-      // Getter not present on contract; check next candidate
-    }
-  }
-
-  return await publicClient.readContract({
-    address: tokenAddress,
-    abi: ERC20_ABI,
-    functionName: "balanceOf",
-    args: [WLDGUARD_VAULT]
-  });
-}
-
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const address = (searchParams.get("address") || "").trim();
@@ -149,18 +113,28 @@ export async function GET(req: Request) {
           console.error("Liquid WLD Error:", err.message);
           return BigInt(0);
         }),
-      readVaultTokenWei(userAddress, WLD_ADDRESS, WLD_GETTER_CANDIDATES).catch(
-        (err) => {
+      publicClient
+        .readContract({
+          address: WLDGUARD_VAULT,
+          abi: VAULT_PER_USER_ABI,
+          functionName: "wldBalance",
+          args: [userAddress]
+        })
+        .catch((err) => {
           console.error("Vault WLD Error:", err.message);
           return BigInt(0);
-        }
-      ),
-      readVaultTokenWei(userAddress, USDC_ADDRESS, USDC_GETTER_CANDIDATES).catch(
-        (err) => {
+        }),
+      publicClient
+        .readContract({
+          address: WLDGUARD_VAULT,
+          abi: VAULT_PER_USER_ABI,
+          functionName: "usdcBalance",
+          args: [userAddress]
+        })
+        .catch((err) => {
           console.error("Vault USDC Error:", err.message);
           return BigInt(0);
-        }
-      ),
+        }),
       fetchLiveWldPriceUsd()
     ]);
 
