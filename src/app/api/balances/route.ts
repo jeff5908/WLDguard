@@ -11,6 +11,7 @@ import { worldchain } from "viem/chains";
 export const dynamic = "force-dynamic";
 
 const WLD_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
+const USDC_ADDRESS = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1" as const;
 
 const rawVault = (
   process.env.VAULT_ADDRESS ||
@@ -28,10 +29,15 @@ const ERC20_ABI = parseAbi([
   "function balanceOf(address account) external view returns (uint256)"
 ]);
 
-const VAULT_GETTER_CANDIDATES = [
+const WLD_GETTER_CANDIDATES = [
   parseAbi(["function wldBalances(address user) external view returns (uint256)"]),
   parseAbi(["function balances(address user) external view returns (uint256)"]),
   parseAbi(["function userWldBalance(address user) external view returns (uint256)"])
+] as const;
+
+const USDC_GETTER_CANDIDATES = [
+  parseAbi(["function usdcBalances(address user) external view returns (uint256)"]),
+  parseAbi(["function userUsdcBalance(address user) external view returns (uint256)"])
 ] as const;
 
 const publicClient = createPublicClient({
@@ -44,9 +50,51 @@ const publicClient = createPublicClient({
   ])
 });
 
-async function readUserVaultWei(userAddress: `0x${string}`): Promise<bigint> {
-  // 1. Check per-user balance mappings on WLDguardVault (0x3319...CFe9)
-  for (const abi of VAULT_GETTER_CANDIDATES) {
+async function fetchLiveWldPriceUsd(): Promise<number> {
+  try {
+    const res = await fetch(
+      `https://api.dexscreener.com/latest/dex/tokens/${WLD_ADDRESS}`,
+      { next: { revalidate: 15 } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const pairs = Array.isArray(data?.pairs) ? data.pairs : [];
+      const worldPairs = pairs.filter((p: any) => p.chainId === "worldchain");
+      const best = (worldPairs.length > 0 ? worldPairs : pairs).sort(
+        (a: any, b: any) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0)
+      )[0];
+      const price = Number(best?.priceUsd || 0);
+      if (price > 0) return price;
+    }
+  } catch {
+    // Fall through to secondary feed
+  }
+
+  try {
+    const res = await fetch(
+      `https://api.geckoterminal.com/api/v2/simple/networks/world-chain/token_price/${WLD_ADDRESS}`,
+      { next: { revalidate: 15 } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const price = Number(
+        data?.data?.attributes?.token_prices?.[WLD_ADDRESS.toLowerCase()] || 0
+      );
+      if (price > 0) return price;
+    }
+  } catch {
+    // Return 0 if both price feeds are temporarily unreachable
+  }
+
+  return 0;
+}
+
+async function readVaultTokenWei(
+  userAddress: `0x${string}`,
+  tokenAddress: `0x${string}`,
+  candidates: readonly any[]
+): Promise<bigint> {
+  for (const abi of candidates) {
     try {
       const fnName = abi[0].name;
       const result = await publicClient.readContract({
@@ -59,13 +107,12 @@ async function readUserVaultWei(userAddress: `0x${string}`): Promise<bigint> {
         return result;
       }
     } catch {
-      // Getter name not present on contract; check next candidate
+      // Getter not present on contract; check next candidate
     }
   }
 
-  // 2. Fallback: read WLD held directly inside WLDguardVault
   return await publicClient.readContract({
-    address: WLD_ADDRESS,
+    address: tokenAddress,
     abi: ERC20_ABI,
     functionName: "balanceOf",
     args: [WLDGUARD_VAULT]
@@ -83,7 +130,7 @@ export async function GET(req: Request) {
   const userAddress = address as `0x${string}`;
 
   try {
-    const [liquidWei, vaultWei] = await Promise.all([
+    const [liquidWei, vaultWldWei, vaultUsdcWei, wldPriceUsd] = await Promise.all([
       publicClient
         .readContract({
           address: WLD_ADDRESS,
@@ -92,25 +139,58 @@ export async function GET(req: Request) {
           args: [userAddress]
         })
         .catch((err) => {
-          console.error("Liquid Balance Error:", err.message);
+          console.error("Liquid WLD Error:", err.message);
           return BigInt(0);
         }),
-      readUserVaultWei(userAddress).catch((err) => {
-        console.error("Vault Balance Error:", err.message);
-        return BigInt(0);
-      })
+      readVaultTokenWei(userAddress, WLD_ADDRESS, WLD_GETTER_CANDIDATES).catch(
+        (err) => {
+          console.error("Vault WLD Error:", err.message);
+          return BigInt(0);
+        }
+      ),
+      readVaultTokenWei(userAddress, USDC_ADDRESS, USDC_GETTER_CANDIDATES).catch(
+        (err) => {
+          console.error("Vault USDC Error:", err.message);
+          return BigInt(0);
+        }
+      ),
+      fetchLiveWldPriceUsd()
     ]);
 
     const liquid = Number(formatUnits(liquidWei, 18));
-    const vault = Number(formatUnits(vaultWei, 18));
+    const vault = Number(formatUnits(vaultWldWei, 18));
+    const vaultUsdc = Number(formatUnits(vaultUsdcWei, 6));
+
+    const totalUsd =
+      wldPriceUsd > 0
+        ? (liquid + vault) * wldPriceUsd + vaultUsdc
+        : vaultUsdc;
+
+    const totalWldEq =
+      wldPriceUsd > 0 ? liquid + vault + vaultUsdc / wldPriceUsd : liquid + vault;
 
     return NextResponse.json({
       liquid,
       vault,
-      total: liquid + vault
+      vaultUsdc,
+      wldPriceUsd,
+      total: liquid + vault,
+      totalUsd,
+      totalWldEq
     });
   } catch (error: any) {
     console.error("Server Balance Fetch Error:", error.message);
-    return NextResponse.json({ liquid: 0, vault: 0, total: 0 }, { status: 500 });
+    return NextResponse.json(
+      {
+        liquid: 0,
+        vault: 0,
+        vaultUsdc: 0,
+        wldPriceUsd: 0,
+        total: 0,
+        totalUsd: 0,
+        totalWldEq: 0
+      },
+      { status: 500 }
+    );
   }
 }
