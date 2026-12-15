@@ -168,7 +168,15 @@ export default function Home() {
   const [activeIntent, setActiveIntent] = useState<any>(null);
   const [recentReceipt, setRecentReceipt] = useState<any>(null);
   const [successMsg, setSuccessMsg] = useState("");
-  const [balances, setBalances] = useState({ liquid: 0, vault: 0, total: 0 });
+  const [balances, setBalances] = useState({
+    liquid: 0,
+    vault: 0,
+    vaultUsdc: 0,
+    wldPriceUsd: 0,
+    total: 0,
+    totalUsd: 0,
+    totalWldEq: 0
+  });
   const [globalStats, setGlobalStats] = useState({ users: 0, wld: 0 });
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
 
@@ -199,16 +207,32 @@ export default function Home() {
             const onChainLiquid = Number(onChainWei) / 1e18;
 
             let vaultVal = 0;
+            let vaultUsdcVal = 0;
+            let wldPrice = 0;
             const balanceRes = await fetch(`/api/balances?address=${address}`);
             if (balanceRes.ok) {
               const data = await balanceRes.json();
               vaultVal = data.vault || 0;
+              vaultUsdcVal = data.vaultUsdc || 0;
+              wldPrice = data.wldPriceUsd || 0;
             }
+
+            const totalWld = onChainLiquid + vaultVal;
+            const totalUsd =
+              wldPrice > 0
+                ? totalWld * wldPrice + vaultUsdcVal
+                : vaultUsdcVal;
+            const totalWldEq =
+              wldPrice > 0 ? totalWld + vaultUsdcVal / wldPrice : totalWld;
 
             setBalances({
               liquid: onChainLiquid,
               vault: vaultVal,
-              total: onChainLiquid + vaultVal
+              vaultUsdc: vaultUsdcVal,
+              wldPriceUsd: wldPrice,
+              total: totalWld,
+              totalUsd,
+              totalWldEq
             });
 
             const intentRes = await fetch(`/api/intent/active?address=${address}`);
@@ -384,7 +408,6 @@ export default function Home() {
         args: [activeWei]
       });
 
-      // MiniKit 2.0.3 requires `transactions` (plural) with encoded `{ to, data }` calldata
       const result: any = await MiniKit.sendTransaction({
         chainId: 480,
         transactions: [
@@ -466,6 +489,8 @@ export default function Home() {
       setIsLoading(false);
     }
   };
+
+  const isVaultInUsdc = balances.vaultUsdc > 0.01 && balances.vault < 0.0001;
 
   if (!isMounted) {
     return (
@@ -608,28 +633,61 @@ export default function Home() {
             <AlphaChart />
 
             <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl shadow-2xl">
-              <h2 className="text-sm font-semibold text-slate-400 mb-2">Total Net Worth</h2>
+              <div className="flex justify-between items-center mb-2">
+                <h2 className="text-sm font-semibold text-slate-400">Total Net Worth</h2>
+                {isVaultInUsdc && (
+                  <span className="text-[10px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                    40/60 USDC Protected
+                  </span>
+                )}
+              </div>
               
               {isFetchingBalances ? (
                 <div className="h-10 w-48 bg-slate-800 rounded animate-pulse mb-6"></div>
+              ) : isVaultInUsdc ? (
+                <div className="mb-6">
+                  <div className="text-4xl font-mono font-bold text-white tracking-tight">
+                    ${balances.totalUsd.toFixed(2)} USD
+                  </div>
+                  {balances.wldPriceUsd > 0 && (
+                    <div className="text-xs font-mono text-slate-400 mt-1">
+                      {balances.totalWldEq.toFixed(4)} WLD purchasing power @ ${balances.wldPriceUsd.toFixed(3)}
+                    </div>
+                  )}
+                </div>
               ) : (
-                <div className="text-4xl font-mono font-bold text-white mb-6 tracking-tight">
-                  {balances.total.toFixed(6)} WLD
+                <div className="mb-6">
+                  <div className="text-4xl font-mono font-bold text-white tracking-tight">
+                    {balances.total.toFixed(6)} WLD
+                  </div>
+                  {balances.totalUsd > 0 && (
+                    <div className="text-xs font-mono text-slate-400 mt-1">
+                      ~${balances.totalUsd.toFixed(2)} USD
+                    </div>
+                  )}
                 </div>
               )}
 
               <div className="space-y-3 pt-4 border-t border-slate-800">
                 <div className="flex justify-between items-center text-sm">
                   <span className="flex items-center gap-2 text-slate-300">
-                    <span className="w-2 h-2 rounded-full bg-blue-500"></span> Liquid Wallet
+                    <span className="w-2 h-2 rounded-full bg-blue-500"></span> World Wallet (40%)
                   </span>
-                  <span className="font-mono">{isFetchingBalances ? '...' : balances.liquid.toFixed(6)}</span>
+                  <span className="font-mono text-slate-200">
+                    {isFetchingBalances ? '...' : `${balances.liquid.toFixed(6)} WLD`}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center text-sm">
                   <span className="flex items-center gap-2 text-emerald-400 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Morpho Vaults
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Active Vault (60%)
                   </span>
-                  <span className="font-mono text-emerald-400">+{isFetchingBalances ? '...' : balances.vault.toFixed(6)}</span>
+                  <span className="font-mono text-emerald-400">
+                    {isFetchingBalances
+                      ? '...'
+                      : isVaultInUsdc
+                      ? `${balances.vaultUsdc.toFixed(4)} USDC`
+                      : `${balances.vault.toFixed(6)} WLD`}
+                  </span>
                 </div>
               </div>
             </div>
@@ -747,7 +805,7 @@ export default function Home() {
                     <div className="bg-slate-800/50 p-3 rounded-xl">
                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block mb-1">Allocation Split</span>
                        <span className="text-xs font-mono text-emerald-400">
-                         Active: {(balances.liquid * 0.60).toFixed(4)} WLD (60%) • Core Spot: {(balances.liquid * 0.40).toFixed(4)} WLD (40%)
+                         Active Vault: {(balances.liquid * 0.60).toFixed(4)} WLD (60%) • World Wallet: {(balances.liquid * 0.40).toFixed(4)} WLD (40%)
                        </span>
                     </div>
                   </div>
