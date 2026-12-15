@@ -166,6 +166,7 @@ export default function Home() {
   
   const [intentProposal, setIntentProposal] = useState<any>(null);
   const [activeIntent, setActiveIntent] = useState<any>(null);
+  const [liveBand, setLiveBand] = useState<any>(null);
   const [recentReceipt, setRecentReceipt] = useState<any>(null);
   const [successMsg, setSuccessMsg] = useState("");
   const [balances, setBalances] = useState({
@@ -239,6 +240,7 @@ export default function Home() {
             if (intentRes.ok) {
               const intentData = await intentRes.json();
               setActiveIntent(intentData.proposal || null);
+              setLiveBand(intentData.liveBand || null);
             }
 
             const receiptRes = await fetch(`/api/intent/receipt?address=${address}`);
@@ -335,6 +337,7 @@ export default function Home() {
     setIsVerified(false);
     setIntentProposal(null);
     setActiveIntent(null);
+    setLiveBand(null);
     setRecentReceipt(null);
     setWalletAddress(null);
   };
@@ -504,6 +507,18 @@ export default function Home() {
 
   const isVaultInUsdc = balances.vaultUsdc > 0.01 && balances.vault < 0.0001;
   const hasActiveVault = Boolean(activeIntent) || balances.vault > 0.0001 || isVaultInUsdc;
+
+  const formattedUpperBand = liveBand?.upperBand
+    ? `~$${Number(liveBand.upperBand).toFixed(3)}`
+    : activeIntent?.targetPrice
+    ? activeIntent.targetPrice.startsWith('~')
+      ? activeIntent.targetPrice
+      : `~${activeIntent.targetPrice}`
+    : '~$0.200';
+
+  const formattedLowerBand = liveBand?.lowerBand
+    ? `~$${Number(liveBand.lowerBand).toFixed(3)}`
+    : '~$0.188';
 
   if (!isMounted) {
     return (
@@ -766,20 +781,28 @@ export default function Home() {
                     </div>
                     
                     <div className="mb-4">
-                      <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-1">
-                        {isVaultInUsdc ? 'Vault Status' : 'Execution Trigger'}
-                      </span>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
+                          Adaptive Volatility Band
+                        </span>
+                        <span className="text-[10px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                          Live Band
+                        </span>
+                      </div>
                       <span className="text-3xl font-mono font-bold text-white block">
+                        {isVaultInUsdc ? formattedLowerBand : formattedUpperBand}
+                      </span>
+                      <span className="text-[11px] text-slate-400 block mt-1">
                         {isVaultInUsdc
-                          ? 'Protected in USDC'
-                          : activeIntent?.targetPrice || '$0.2130'}
+                          ? '20-hr lower buyback floor • Auto-adjusts with market swings'
+                          : '20-hr upper volatility ceiling • Auto-adjusts with market swings'}
                       </span>
                     </div>
 
                     <p className="text-xs text-slate-300 leading-relaxed font-medium">
                       {isVaultInUsdc
                         ? 'Your 60% active tranche is protected in USDC while your 40% core spot stays in World Wallet. Sit tight—WLDguard is monitoring for the next re-entry signal.'
-                        : 'Sit tight—WLDguard is actively scanning World Chain 24/7. Your 60% active tranche will automatically execute when your trigger price is reached, while 40% stays in World Wallet.'}
+                        : 'Sit tight—WLDguard is actively scanning World Chain 24/7. Your 60% active tranche will automatically swap to USDC when WLD breaks above the live band, while 40% stays in World Wallet.'}
                     </p>
                   </div>
 
@@ -815,8 +838,20 @@ export default function Home() {
                     </div>
                     
                     <div className="mb-4">
-                      <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-1">Execution Trigger</span>
-                      <span className="text-2xl font-mono font-bold text-emerald-400 block">{intentProposal.targetPrice}</span>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
+                          Adaptive Volatility Band
+                        </span>
+                        <span className="text-[10px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                          Live Band
+                        </span>
+                      </div>
+                      <span className="text-2xl font-mono font-bold text-emerald-400 block">
+                        {intentProposal.targetPrice}
+                      </span>
+                      <span className="text-[11px] text-slate-400 block mt-1">
+                        20-hr upper volatility ceiling • Auto-adjusts with market swings
+                      </span>
                     </div>
 
                     <p className="text-sm text-slate-300 leading-relaxed font-medium mb-4">
