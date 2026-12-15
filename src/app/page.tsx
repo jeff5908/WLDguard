@@ -164,6 +164,7 @@ export default function Home() {
   const [authError, setAuthError] = useState("");
   const [txError, setTxError] = useState("");
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notifStatus, setNotifStatus] = useState("");
   
   const [intentProposal, setIntentProposal] = useState<any>(null);
   const [activeIntent, setActiveIntent] = useState<any>(null);
@@ -182,9 +183,32 @@ export default function Home() {
   const [globalStats, setGlobalStats] = useState({ users: 0, wld: 0 });
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
 
-  const requestNotificationPermission = async (): Promise<boolean> => {
+  const syncNotificationState = async () => {
     try {
-      if (!MiniKit.isInstalled()) return false;
+      if (!MiniKit.isInstalled()) return;
+      const mk = MiniKit as any;
+      const res = mk?.getPermissions
+        ? await mk.getPermissions()
+        : await mk?.commandsAsync?.getPermissions?.();
+      const data = res?.data || res?.finalPayload;
+      if (data?.permissions?.notifications === true) {
+        setNotificationsEnabled(true);
+        setNotifStatus("");
+        if (typeof window !== "undefined") {
+          localStorage.setItem("wldguard_notifications", "granted");
+        }
+      }
+    } catch {
+      // Ignore if getPermissions is unsupported in older client builds
+    }
+  };
+
+  const requestNotificationPermission = async (interactive = false): Promise<boolean> => {
+    try {
+      if (!MiniKit.isInstalled()) {
+        if (interactive) setNotifStatus("Open WLDguard inside World App on your phone to enable alerts.");
+        return false;
+      }
       const mk = MiniKit as any;
       const payload = { permission: Permission.Notifications };
       const permRes = mk?.requestPermission
@@ -197,13 +221,27 @@ export default function Home() {
         permData?.error_code === "already_granted"
       ) {
         setNotificationsEnabled(true);
+        setNotifStatus("");
         if (typeof window !== "undefined") {
           localStorage.setItem("wldguard_notifications", "granted");
         }
         return true;
       }
-    } catch (err) {
-      console.warn("Notification permission prompt skipped:", err);
+
+      if (interactive) {
+        const code = permData?.error_code || permData?.status || "unavailable";
+        if (code === "already_requested") {
+          setNotifStatus("Prompt previously dismissed — tap '•••' in the top-right corner of World App and toggle Notifications ON.");
+        } else if (code === "permission_disabled") {
+          setNotifStatus("Notifications disabled — enable Notifications in the World Developer Portal & World App '•••' menu.");
+        } else {
+          setNotifStatus(`World App returned: ${code}. You can toggle Notifications ON in the top-right '•••' menu.`);
+        }
+      }
+    } catch (err: any) {
+      if (interactive) {
+        setNotifStatus(`Could not open prompt (${err?.message || "unknown"}). Toggle Notifications ON in the top-right '•••' menu.`);
+      }
     }
     return false;
   };
@@ -217,6 +255,8 @@ export default function Home() {
 
     if (localStorage.getItem('wldguard_notifications') === 'granted') {
       setNotificationsEnabled(true);
+    } else {
+      syncNotificationState();
     }
 
     if (localStorage.getItem('wldguard_session') === 'active') {
@@ -231,6 +271,7 @@ export default function Home() {
       const loadDashboardData = async () => {
         setIsFetchingBalances(true);
         try {
+          await syncNotificationState();
           const address = getConnectedAddress();
           if (address) {
             setWalletAddress(address);
@@ -314,7 +355,7 @@ export default function Home() {
             localStorage.setItem('wldguard_address', address);
             setWalletAddress(address);
 
-            await requestNotificationPermission();
+            await requestNotificationPermission(false);
             
             const dbRes = await fetch('/api/user', {
                method: 'POST',
@@ -473,7 +514,7 @@ export default function Home() {
             })
         });
 
-        await requestNotificationPermission();
+        await requestNotificationPermission(false);
 
         const depositedWld = Number(activeWei) / 1e18;
         const retainedWld = Number(onChainWei - activeWei) / 1e18;
@@ -842,13 +883,20 @@ export default function Home() {
                   </div>
 
                   {!notificationsEnabled && (
-                    <button
-                      onClick={requestNotificationPermission}
-                      className="w-full mb-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold py-2.5 rounded-xl transition-all border border-emerald-500/30 flex items-center justify-center gap-2"
-                    >
-                      <Bell size={14} />
-                      Enable Lock-Screen Trade Alerts
-                    </button>
+                    <div className="mb-2.5">
+                      <button
+                        onClick={() => requestNotificationPermission(true)}
+                        className="w-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold py-2.5 rounded-xl transition-all border border-emerald-500/30 flex items-center justify-center gap-2"
+                      >
+                        <Bell size={14} />
+                        Enable Lock-Screen Trade Alerts
+                      </button>
+                      {notifStatus && (
+                        <p className="text-[11px] text-amber-300/90 mt-1.5 px-1 leading-snug">
+                          {notifStatus}
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   <button 
