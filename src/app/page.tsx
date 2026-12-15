@@ -440,6 +440,12 @@ export default function Home() {
         const depositedWld = Number(activeWei) / 1e18;
         const retainedWld = Number(onChainWei - activeWei) / 1e18;
         setActiveIntent(intentProposal);
+        setBalances(prev => ({
+          ...prev,
+          liquid: retainedWld,
+          vault: prev.vault + depositedWld,
+          total: retainedWld + prev.vault + depositedWld
+        }));
         setSuccessMsg(`Success! ${depositedWld.toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${retainedWld.toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
       } else {
@@ -479,6 +485,12 @@ export default function Home() {
       const txData = result?.data || result?.finalPayload;
       if (result?.executedWith === "minikit" && txData?.status === "success") {
         setActiveIntent(null);
+        setBalances(prev => ({
+          ...prev,
+          liquid: prev.liquid + prev.vault,
+          vault: 0,
+          vaultUsdc: 0
+        }));
         setSuccessMsg("Withdrawn! 100% of your active vault WLD and USDC has been returned to your World App wallet.");
       } else {
         setTxError(`Withdrawal not completed (${txData?.error_code || txData?.status || 'rejected'}).`);
@@ -491,6 +503,7 @@ export default function Home() {
   };
 
   const isVaultInUsdc = balances.vaultUsdc > 0.01 && balances.vault < 0.0001;
+  const hasActiveVault = Boolean(activeIntent) || balances.vault > 0.0001 || isVaultInUsdc;
 
   if (!isMounted) {
     return (
@@ -739,7 +752,7 @@ export default function Home() {
                     Awesome!
                   </button>
                 </div>
-              ) : activeIntent ? (
+              ) : hasActiveVault ? (
                 <div className="relative z-10 animate-in slide-in-from-bottom-4">
                   <div className="bg-emerald-950/20 border border-emerald-500/30 p-5 rounded-2xl mb-4 shadow-inner">
                     <div className="flex justify-between items-center mb-4 border-b border-emerald-900/50 pb-3">
@@ -753,12 +766,20 @@ export default function Home() {
                     </div>
                     
                     <div className="mb-4">
-                      <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-1">Execution Trigger</span>
-                      <span className="text-3xl font-mono font-bold text-white block">{activeIntent.targetPrice}</span>
+                      <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-1">
+                        {isVaultInUsdc ? 'Vault Status' : 'Execution Trigger'}
+                      </span>
+                      <span className="text-3xl font-mono font-bold text-white block">
+                        {isVaultInUsdc
+                          ? 'Protected in USDC'
+                          : activeIntent?.targetPrice || '$0.2130'}
+                      </span>
                     </div>
 
-                    <p className="text-xs text-slate-400 leading-relaxed font-medium">
-                      WLDguard is actively monitoring World Chain. Your 60% active tranche will automatically swap if this proprietary volatility threshold is reached, while 40% stays in spot WLD.
+                    <p className="text-xs text-slate-300 leading-relaxed font-medium">
+                      {isVaultInUsdc
+                        ? 'Your 60% active tranche is protected in USDC while your 40% core spot stays in World Wallet. Sit tight—WLDguard is monitoring for the next re-entry signal.'
+                        : 'Sit tight—WLDguard is actively scanning World Chain 24/7. Your 60% active tranche will automatically execute when your trigger price is reached, while 40% stays in World Wallet.'}
                     </p>
                   </div>
 
