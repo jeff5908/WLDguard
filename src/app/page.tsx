@@ -2,48 +2,50 @@
 
 import React, { useState, useEffect } from 'react';
 import { MiniKit } from '@worldcoin/minikit-js';
+import { encodeFunctionData } from 'viem';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
-const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
-const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
+const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3" as const;
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const rawVault = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").replace(/['"\s]/g, "");
-const VAULT_ADDRESS =
+const VAULT_ADDRESS = (
   rawVault.startsWith("0x") && rawVault.length === 42
     ? rawVault
-    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9";
+    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
+) as `0x${string}`;
 
 const PERMIT2_APPROVE_ABI = [
   {
+    name: "approve",
+    type: "function",
+    stateMutability: "nonpayable",
     inputs: [
       { name: "token", type: "address" },
       { name: "spender", type: "address" },
       { name: "amount", type: "uint160" },
       { name: "expiration", type: "uint48" }
     ],
-    name: "approve",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
+    outputs: []
   }
-];
+] as const;
 
 const VAULT_ABI = [
   {
-    inputs: [{ name: "amount", type: "uint256" }],
     name: "depositWldPermit2",
-    outputs: [],
+    type: "function",
     stateMutability: "nonpayable",
-    type: "function"
+    inputs: [{ name: "amount", type: "uint256" }],
+    outputs: []
   },
   {
-    inputs: [],
     name: "withdrawAll",
-    outputs: [],
+    type: "function",
     stateMutability: "nonpayable",
-    type: "function"
+    inputs: [],
+    outputs: []
   }
-];
+] as const;
 
 async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   const cleanAddr = walletAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
@@ -364,28 +366,36 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
-      // World MiniKit Permit2 Allowance Transfer (Recommended):
-      // World App auto-approves WLD to Permit2; expiration MUST be "0".
-      const result = await MiniKit.commandsAsync.sendTransaction({
-        transaction: [
+      const approveData = encodeFunctionData({
+        abi: PERMIT2_APPROVE_ABI,
+        functionName: "approve",
+        args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, activeWei, 0]
+      });
+
+      const depositData = encodeFunctionData({
+        abi: VAULT_ABI,
+        functionName: "depositWldPermit2",
+        args: [activeWei]
+      });
+
+      // Official MiniKit v2 sendTransaction schema (chainId: 480 + transactions[{ to, data }])
+      const result: any = await MiniKit.commandsAsync.sendTransaction({
+        chainId: 480,
+        transactions: [
           {
-            address: PERMIT2_ADDRESS,
-            abi: PERMIT2_APPROVE_ABI,
-            functionName: 'approve',
-            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, "0"]
+            to: PERMIT2_ADDRESS,
+            data: approveData
           },
           {
-            address: VAULT_ADDRESS,
-            abi: VAULT_ABI,
-            functionName: 'depositWldPermit2',
-            args: [amountWei]
+            to: VAULT_ADDRESS,
+            data: depositData
           }
         ]
       });
 
-      const payload: any = result?.finalPayload;
-      if (payload?.status === "success") {
-        const txProof = payload.transaction_id || payload.userOpHash || "onchain_vault_deposit";
+      const txData = result?.data || result?.finalPayload;
+      if (txData?.status === "success") {
+        const txProof = txData.userOpHash || txData.transaction_id || "onchain_vault_deposit";
         
         await fetch('/api/intent', {
             method: 'POST',
@@ -404,7 +414,7 @@ export default function Home() {
         setSuccessMsg(`Success! ${depositedWld.toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${retainedWld.toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
       } else {
-        setTxError(`Rejected (${payload?.error_code || payload?.status || 'unknown'}) | Vault: ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} | Amt: ${(Number(activeWei) / 1e18).toFixed(4)} WLD`);
+        setTxError(`Rejected (${txData?.error_code || txData?.status || 'unknown'}) | Vault: ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} | Amt: ${(Number(activeWei) / 1e18).toFixed(4)} WLD`);
       }
     } catch (error: any) {
       console.error("Vault deposit error:", error);
@@ -421,23 +431,28 @@ export default function Home() {
     try {
       if (!MiniKit.isInstalled() || !VAULT_ADDRESS) return;
 
-      const result = await MiniKit.commandsAsync.sendTransaction({
-        transaction: [
+      const withdrawData = encodeFunctionData({
+        abi: VAULT_ABI,
+        functionName: "withdrawAll",
+        args: []
+      });
+
+      const result: any = await MiniKit.commandsAsync.sendTransaction({
+        chainId: 480,
+        transactions: [
           {
-            address: VAULT_ADDRESS,
-            abi: VAULT_ABI,
-            functionName: 'withdrawAll',
-            args: []
+            to: VAULT_ADDRESS,
+            data: withdrawData
           }
         ]
       });
 
-      const payload: any = result?.finalPayload;
-      if (payload?.status === "success") {
+      const txData = result?.data || result?.finalPayload;
+      if (txData?.status === "success") {
         setActiveIntent(null);
         setSuccessMsg("Withdrawn! 100% of your active vault WLD and USDC has been returned to your World App wallet.");
       } else {
-        setTxError(`Withdrawal not completed (${payload?.error_code || payload?.status || 'rejected'}).`);
+        setTxError(`Withdrawal not completed (${txData?.error_code || txData?.status || 'rejected'}).`);
       }
     } catch (error: any) {
       setTxError(`Withdrawal error: ${error.message}`);
