@@ -16,6 +16,13 @@ const TREASURY_WALLET =
 
 const ZEROX_API_KEY = process.env.ZEROX_API_KEY;
 
+// World App Push Notification Configuration
+const WORLD_API_KEY = process.env.WORLD_API_KEY;
+const WORLD_APP_IDS = (
+    process.env.WORLD_APP_ID || 
+    "app_0881c30fd5dafbf26e91146ceed8b5d4"
+).split(',').map(id => id.trim()).filter(Boolean);
+
 // Network & Chain Routing Configuration
 const CHAIN_ID = process.env.CHAIN_ID || "480";
 const IS_MAINNET = CHAIN_ID === "480";
@@ -78,6 +85,56 @@ const walletClient = createWalletClient({
     chain: targetChain,
     transport: RPC_URL ? http(RPC_URL) : http()
 });
+
+// --- World App Push Notification Helper ---
+async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
+    if (!WORLD_API_KEY) {
+        console.log("ℹ️ WORLD_API_KEY not set; skipping lock-screen push notification.");
+        return;
+    }
+
+    const title = isSellWld
+        ? "WLDguard: 60% Protected in USDC"
+        : "WLDguard: Re-Entered WLD";
+
+    const message = isSellWld
+        ? `Volatility ceiling hit at $${livePrice.toFixed(3)}. Your 60% active tranche rotated into USDC while 40% stays in WLD.`
+        : `Volatility floor hit at $${livePrice.toFixed(3)}. Your 60% active tranche rotated back into WLD.`;
+
+    for (const appId of WORLD_APP_IDS) {
+        try {
+            const res = await fetch("https://developer.worldcoin.org/api/v2/minikit/send-notification", {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${WORLD_API_KEY}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    app_id: appId,
+                    wallet_addresses: [userWallet],
+                    localisations: [
+                        {
+                            language: "en",
+                            title,
+                            message
+                        }
+                    ],
+                    mini_app_path: `worldapp://mini-app?app_id=${appId}`
+                })
+            });
+
+            if (res.ok) {
+                console.log(`📲 Push notification sent to ${userWallet} (${appId})`);
+                return;
+            } else {
+                const errText = await res.text();
+                console.warn(`⚠️ Push notification attempt (${appId}) returned ${res.status}: ${errText}`);
+            }
+        } catch (err) {
+            console.warn(`⚠️ Push notification network error (${appId}): ${err.message}`);
+        }
+    }
+}
 
 // --- Quant Math Functions ---
 function calculateSMA(prices, period) {
@@ -253,6 +310,8 @@ async function runMarketAnalysis() {
                         }
                     });
 
+                    await sendExecutionNotification(userWallet, isSellWld, livePrice);
+
                 } catch (err) {
                     console.error(`❌ Vault Execution Error for ${userWallet}: ${err.message}`);
                 }
@@ -278,6 +337,7 @@ console.log(`🚀 Starting WLDguard Vault Relayer (Chain ID: ${CHAIN_ID})...`);
 console.log(`🔑 Relayer Address: ${account.address}`);
 console.log(`🏦 Vault Contract: ${VAULT_ADDRESS}`);
 console.log(`🏛️ Active Treasury Target: ${TREASURY_WALLET}`);
+console.log(`📲 Push Notifications: ${WORLD_API_KEY ? `Enabled (${WORLD_APP_IDS.join(', ')})` : 'Disabled (Missing WORLD_API_KEY)'}`);
 console.log("=============================================");
 
 runMarketAnalysis();
