@@ -1,12 +1,15 @@
-'use client';
-import { MiniKit } from '@worldcoin/minikit-js';
-import { useEffect, ReactNode } from 'react';
+"use client";
+
+import { ReactNode, useEffect } from "react";
+import { MiniKit } from "@worldcoin/minikit-js";
+
+const APP_ID = (
+  process.env.NEXT_PUBLIC_APP_ID || "app_0881c30fd5dafbf26e91146ceed8b5d4"
+).trim();
 
 export default function MiniKitProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
-    // 🚨 CRITICAL: Look at your phone's Developer Settings screen.
-    // Replace the string below with your EXACT App ID!
-    MiniKit.install('app_dedd1afaa8a8e8f839438c78814b996f'); 
+    MiniKit.install(APP_ID);
   }, []);
 
   return <>{children}</>;
