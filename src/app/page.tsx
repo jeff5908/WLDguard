@@ -5,16 +5,19 @@ import { MiniKit } from '@worldcoin/minikit-js';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const VAULT_ADDRESS = process.env.NEXT_PUBLIC_VAULT_ADDRESS || "";
 
-const ERC20_APPROVE_ABI = [
+const PERMIT2_APPROVE_ABI = [
   {
     inputs: [
+      { name: "token", type: "address" },
       { name: "spender", type: "address" },
-      { name: "amount", type: "uint256" }
+      { name: "amount", type: "uint160" },
+      { name: "expiration", type: "uint48" }
     ],
     name: "approve",
-    outputs: [{ name: "", type: "bool" }],
+    outputs: [],
     stateMutability: "nonpayable",
     type: "function"
   }
@@ -23,7 +26,7 @@ const ERC20_APPROVE_ABI = [
 const VAULT_ABI = [
   {
     inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWld",
+    name: "depositWldPermit2",
     outputs: [],
     stateMutability: "nonpayable",
     type: "function"
@@ -320,27 +323,29 @@ export default function Home() {
         return;
       }
 
-      // Compute exact 60% active tranche in wei (18 decimals), leaving 40% untouched in wallet
+      // Compute exact 60% active tranche in wei with a 100-wei rounding safety margin
       const activeWldScaled = Math.floor(balances.liquid * 0.60 * 1_000_000);
       if (activeWldScaled <= 0) {
         setTxError("Insufficient liquid WLD balance to allocate a 60% active tranche.");
         setIsLoading(false);
         return;
       }
-      const amountWei = (BigInt(activeWldScaled) * BigInt(10 ** 12)).toString();
+      const rawWei = BigInt(activeWldScaled) * BigInt(10 ** 12);
+      const amountWei = (rawWei > 1000n ? rawWei - 100n : rawWei).toString();
 
+      // Permit2 Allowance Transfer bundle (recommended by World MiniKit)
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
-            address: WLD_TOKEN_ADDRESS,
-            abi: ERC20_APPROVE_ABI,
+            address: PERMIT2_ADDRESS,
+            abi: PERMIT2_APPROVE_ABI,
             functionName: 'approve',
-            args: [VAULT_ADDRESS, amountWei]
+            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, 0]
           },
           {
             address: VAULT_ADDRESS,
             abi: VAULT_ABI,
-            functionName: 'depositWld',
+            functionName: 'depositWldPermit2',
             args: [amountWei]
           }
         ]
@@ -640,7 +645,7 @@ export default function Home() {
                     </div>
 
                     <p className="text-xs text-slate-400 leading-relaxed font-medium">
-                      WLDguard is actively monitoring World Chain. Your 60% active tranche will automatically swap if this mathematical threshold is reached, while 40% stays in spot WLD.
+                      WLDguard is actively monitoring World Chain. Your 60% active tranche will automatically swap if this proprietary volatility threshold is reached, while 40% stays in spot WLD.
                     </p>
                   </div>
 
@@ -655,7 +660,7 @@ export default function Home() {
               ) : !intentProposal ? (
                 <div className="relative z-10">
                   <h2 className="text-xl font-semibold mb-4 text-slate-100">Set Next Target</h2>
-                  <p className="text-sm text-slate-400 mb-5">Allocate 60% of your WLD to automated Bollinger Band execution while keeping 40% in spot WLD.</p>
+                  <p className="text-sm text-slate-400 mb-5">Allocate 60% of your WLD to automated volatility execution while keeping 40% in spot WLD.</p>
                   <button 
                     onClick={handleFetchIntent}
                     disabled={isLoading || isFetchingBalances}
