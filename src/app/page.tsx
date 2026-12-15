@@ -5,17 +5,20 @@ import { MiniKit } from '@worldcoin/minikit-js';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const VAULT_ADDRESS = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").trim();
 
-const ERC20_APPROVE_ABI = [
+const PERMIT2_APPROVE_ABI = [
   {
     inputs: [
+      { name: "token", type: "address" },
       { name: "spender", type: "address" },
-      { name: "amount", type: "uint256" }
+      { name: "amount", type: "uint160" },
+      { name: "expiration", type: "uint48" }
     ],
     name: "approve",
-    outputs: [{ name: "", type: "bool" }],
+    outputs: [],
     stateMutability: "nonpayable",
     type: "function"
   }
@@ -24,7 +27,7 @@ const ERC20_APPROVE_ABI = [
 const VAULT_ABI = [
   {
     inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWld",
+    name: "depositWldPermit2",
     outputs: [],
     stateMutability: "nonpayable",
     type: "function"
@@ -177,7 +180,6 @@ export default function Home() {
           if (address) {
             setWalletAddress(address);
             
-            // Read true on-chain WLD balance so UI and deposit math always match Mainnet
             const onChainWei = await fetchOnChainWldWei(address);
             const onChainLiquid = Number(onChainWei) / 1e18;
 
@@ -353,7 +355,6 @@ export default function Home() {
         return;
       }
 
-      // Compute exact 60% active tranche directly from live on-chain wei
       const onChainWei = await fetchOnChainWldWei(activeAddress);
       const activeWei = (onChainWei * 60n) / 100n;
 
@@ -368,15 +369,15 @@ export default function Home() {
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
-            address: WLD_TOKEN_ADDRESS,
-            abi: ERC20_APPROVE_ABI,
+            address: PERMIT2_ADDRESS,
+            abi: PERMIT2_APPROVE_ABI,
             functionName: 'approve',
-            args: [VAULT_ADDRESS, amountWei]
+            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, 0]
           },
           {
             address: VAULT_ADDRESS,
             abi: VAULT_ABI,
-            functionName: 'depositWld',
+            functionName: 'depositWldPermit2',
             args: [amountWei]
           }
         ]
