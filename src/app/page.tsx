@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
-import { MiniKit } from '@worldcoin/minikit-js';
+import { MiniKit, Permission } from '@worldcoin/minikit-js';
 import { encodeFunctionData } from 'viem';
-import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
+import { TrendingUp, History, Loader2, Radar, Bell } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
 const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3" as const;
@@ -163,6 +163,7 @@ export default function Home() {
   const [isFetchingBalances, setIsFetchingBalances] = useState(true);
   const [authError, setAuthError] = useState("");
   const [txError, setTxError] = useState("");
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   
   const [intentProposal, setIntentProposal] = useState<any>(null);
   const [activeIntent, setActiveIntent] = useState<any>(null);
@@ -181,12 +182,42 @@ export default function Home() {
   const [globalStats, setGlobalStats] = useState({ users: 0, wld: 0 });
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
 
+  const requestNotificationPermission = async (): Promise<boolean> => {
+    try {
+      if (!MiniKit.isInstalled()) return false;
+      const mk = MiniKit as any;
+      const payload = { permission: Permission.Notifications };
+      const permRes = mk?.requestPermission
+        ? await mk.requestPermission(payload)
+        : await mk?.commandsAsync?.requestPermission?.(payload);
+
+      const permData = permRes?.data || permRes?.finalPayload;
+      if (
+        permData?.status === "success" ||
+        permData?.error_code === "already_granted"
+      ) {
+        setNotificationsEnabled(true);
+        if (typeof window !== "undefined") {
+          localStorage.setItem("wldguard_notifications", "granted");
+        }
+        return true;
+      }
+    } catch (err) {
+      console.warn("Notification permission prompt skipped:", err);
+    }
+    return false;
+  };
+
   useEffect(() => {
     setIsMounted(true);
     fetch('/api/stats')
       .then(res => res.json())
       .then(data => setGlobalStats({ users: data.totalUsers || 1, wld: data.totalWld || 0 }))
       .catch(console.error);
+
+    if (localStorage.getItem('wldguard_notifications') === 'granted') {
+      setNotificationsEnabled(true);
+    }
 
     if (localStorage.getItem('wldguard_session') === 'active') {
       setIsVerified(true);
@@ -282,6 +313,8 @@ export default function Home() {
          if ((res?.executedWith === "minikit" || authData?.status === "success") && address) {
             localStorage.setItem('wldguard_address', address);
             setWalletAddress(address);
+
+            await requestNotificationPermission();
             
             const dbRes = await fetch('/api/user', {
                method: 'POST',
@@ -439,6 +472,8 @@ export default function Home() {
                 amountWei: amountWei
             })
         });
+
+        await requestNotificationPermission();
 
         const depositedWld = Number(activeWei) / 1e18;
         const retainedWld = Number(onChainWei - activeWei) / 1e18;
@@ -805,6 +840,16 @@ export default function Home() {
                         : 'Sit tight—WLDguard is actively scanning World Chain 24/7. Your 60% active tranche will automatically swap to USDC when WLD breaks above the live band, while 40% stays in World Wallet.'}
                     </p>
                   </div>
+
+                  {!notificationsEnabled && (
+                    <button
+                      onClick={requestNotificationPermission}
+                      className="w-full mb-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold py-2.5 rounded-xl transition-all border border-emerald-500/30 flex items-center justify-center gap-2"
+                    >
+                      <Bell size={14} />
+                      Enable Lock-Screen Trade Alerts
+                    </button>
+                  )}
 
                   <button 
                     onClick={handleWithdrawVault}
