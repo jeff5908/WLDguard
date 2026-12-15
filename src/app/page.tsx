@@ -45,6 +45,15 @@ const VAULT_ABI = [
   }
 ];
 
+function getConnectedAddress(): string | null {
+  const mk = MiniKit as any;
+  return (
+    mk?.user?.walletAddress ||
+    mk?.walletAddress ||
+    (typeof window !== "undefined" ? localStorage.getItem("wldguard_address") : null)
+  );
+}
+
 async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   const cleanAddr = walletAddress.replace(/^0x/i, "").toLowerCase().padStart(64, "0");
   const callData = `0x70a08231${cleanAddr}`;
@@ -170,7 +179,7 @@ export default function Home() {
 
     if (localStorage.getItem('wldguard_session') === 'active') {
       setIsVerified(true);
-      const savedAddress = localStorage.getItem('wldguard_address');
+      const savedAddress = getConnectedAddress();
       if (savedAddress) setWalletAddress(savedAddress);
     }
   }, []);
@@ -180,7 +189,7 @@ export default function Home() {
       const loadDashboardData = async () => {
         setIsFetchingBalances(true);
         try {
-          const address = MiniKit.walletAddress || localStorage.getItem('wldguard_address'); 
+          const address = getConnectedAddress();
           if (address) {
             setWalletAddress(address);
             
@@ -232,7 +241,7 @@ export default function Home() {
          const nonce = crypto?.randomUUID?.()?.replace(/-/g, "") || "1234567890abcdef";
          const reqId = crypto?.randomUUID?.() || Date.now().toString(); 
          
-         const res: any = await MiniKit.commandsAsync.walletAuth({
+         const res: any = await MiniKit.walletAuth({
             nonce: nonce,
             requestId: reqId,
             expirationTime: new Date(new Date().getTime() + 7 * 24 * 60 * 60 * 1000),
@@ -241,30 +250,26 @@ export default function Home() {
          });
 
          const authData = res?.data || res?.finalPayload;
-         if (authData?.status === 'success') {
-            const address = MiniKit.walletAddress || authData.address;
-            if (address) {
-                localStorage.setItem('wldguard_address', address);
-                setWalletAddress(address);
-                
-                const dbRes = await fetch('/api/user', {
-                   method: 'POST',
-                   headers: { 'Content-Type': 'application/json' },
-                   body: JSON.stringify({ walletAddress: address, termsAccepted: false })
-                });
-                const userData = await dbRes.json();
-                
-                if (userData.user && userData.user.termsAccepted) {
-                    localStorage.setItem('wldguard_session', 'active');
-                    setIsVerified(true);
-                } else {
-                    setShowTerms(true);
-                }
+         const address = getConnectedAddress() || authData?.address;
+         if ((res?.executedWith === "minikit" || authData?.status === "success") && address) {
+            localStorage.setItem('wldguard_address', address);
+            setWalletAddress(address);
+            
+            const dbRes = await fetch('/api/user', {
+               method: 'POST',
+               headers: { 'Content-Type': 'application/json' },
+               body: JSON.stringify({ walletAddress: address, termsAccepted: false })
+            });
+            const userData = await dbRes.json();
+            
+            if (userData.user && userData.user.termsAccepted) {
+                localStorage.setItem('wldguard_session', 'active');
+                setIsVerified(true);
             } else {
-                setAuthError("Auth succeeded, but World App didn't return an address.");
+                setShowTerms(true);
             }
          } else {
-            setAuthError(`Wallet rejected auth. Status: ${authData?.status || 'Unknown'}`);
+            setAuthError(`Wallet rejected auth (${authData?.error_code || authData?.status || 'cancelled'}).`);
          }
       } else {
          setTimeout(() => { setShowTerms(true); }, 1000);
@@ -281,7 +286,7 @@ export default function Home() {
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(50);
       setIsLoading(true);
       try {
-          const address = MiniKit.walletAddress || localStorage.getItem('wldguard_address') || "0xBrowserTestAddress";
+          const address = getConnectedAddress() || "0xBrowserTestAddress";
           await fetch('/api/user', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -315,7 +320,7 @@ export default function Home() {
     setTxError("");
 
     try {
-      const address = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
+      const address = getConnectedAddress();
       const res = await fetch(`/api/agent?timestamp=${Date.now()}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -347,7 +352,7 @@ export default function Home() {
         return;
       }
 
-      const activeAddress = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
+      const activeAddress = getConnectedAddress();
       if (!activeAddress) {
         setTxError("Wallet address not found. Tap Disconnect and verify again.");
         setIsLoading(false);
@@ -365,8 +370,9 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
-      // MiniKit 2.0.3 Permit2 Allowance Transfer (transaction: [...] array)
-      const result: any = await MiniKit.commandsAsync.sendTransaction({
+      // MiniKit 2.0.3 direct sendTransaction API with Permit2 Allowance Transfer
+      const result: any = await MiniKit.sendTransaction({
+        chainId: 480,
         transaction: [
           {
             address: PERMIT2_ADDRESS,
@@ -384,7 +390,7 @@ export default function Home() {
       });
 
       const txData = result?.data || result?.finalPayload;
-      if (txData?.status === "success") {
+      if (result?.executedWith === "minikit" && txData?.status === "success") {
         const txProof = txData.userOpHash || txData.transaction_id || "onchain_vault_deposit";
         
         await fetch('/api/intent', {
@@ -404,7 +410,7 @@ export default function Home() {
         setSuccessMsg(`Success! ${depositedWld.toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${retainedWld.toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
       } else {
-        setTxError(`Rejected (${txData?.error_code || txData?.status || 'unknown'}) | Vault: ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} | Amt: ${(Number(activeWei) / 1e18).toFixed(4)} WLD`);
+        setTxError(`Rejected (${txData?.error_code || txData?.status || result?.executedWith || 'unknown'}) | Vault: ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} | Amt: ${(Number(activeWei) / 1e18).toFixed(4)} WLD`);
       }
     } catch (error: any) {
       console.error("Vault deposit error:", error);
@@ -421,7 +427,8 @@ export default function Home() {
     try {
       if (!MiniKit.isInstalled() || !VAULT_ADDRESS) return;
 
-      const result: any = await MiniKit.commandsAsync.sendTransaction({
+      const result: any = await MiniKit.sendTransaction({
+        chainId: 480,
         transaction: [
           {
             address: VAULT_ADDRESS,
@@ -433,7 +440,7 @@ export default function Home() {
       });
 
       const txData = result?.data || result?.finalPayload;
-      if (txData?.status === "success") {
+      if (result?.executedWith === "minikit" && txData?.status === "success") {
         setActiveIntent(null);
         setSuccessMsg("Withdrawn! 100% of your active vault WLD and USDC has been returned to your World App wallet.");
       } else {
