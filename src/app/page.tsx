@@ -2,48 +2,50 @@
 
 import React, { useState, useEffect } from 'react';
 import { MiniKit } from '@worldcoin/minikit-js';
+import { encodeFunctionData } from 'viem';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
-const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
-const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
+const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
+const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3" as const;
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const rawVault = (process.env.NEXT_PUBLIC_VAULT_ADDRESS || "").replace(/['"\s]/g, "");
-const VAULT_ADDRESS =
+const VAULT_ADDRESS = (
   rawVault.startsWith("0x") && rawVault.length === 42
     ? rawVault
-    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9";
+    : "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
+) as `0x${string}`;
 
 const PERMIT2_APPROVE_ABI = [
   {
+    name: "approve",
+    type: "function",
+    stateMutability: "nonpayable",
     inputs: [
       { name: "token", type: "address" },
       { name: "spender", type: "address" },
       { name: "amount", type: "uint160" },
       { name: "expiration", type: "uint48" }
     ],
-    name: "approve",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
+    outputs: []
   }
-];
+] as const;
 
 const VAULT_ABI = [
   {
-    inputs: [{ name: "amount", type: "uint256" }],
     name: "depositWldPermit2",
-    outputs: [],
+    type: "function",
     stateMutability: "nonpayable",
-    type: "function"
+    inputs: [{ name: "amount", type: "uint256" }],
+    outputs: []
   },
   {
-    inputs: [],
     name: "withdrawAll",
-    outputs: [],
+    type: "function",
     stateMutability: "nonpayable",
-    type: "function"
+    inputs: [],
+    outputs: []
   }
-];
+] as const;
 
 function getConnectedAddress(): string | null {
   const mk = MiniKit as any;
@@ -370,21 +372,29 @@ export default function Home() {
 
       const amountWei = activeWei.toString();
 
-      // MiniKit 2.0.3 direct sendTransaction API with Permit2 Allowance Transfer
+      const approveData = encodeFunctionData({
+        abi: PERMIT2_APPROVE_ABI,
+        functionName: "approve",
+        args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, activeWei, 0]
+      });
+
+      const depositData = encodeFunctionData({
+        abi: VAULT_ABI,
+        functionName: "depositWldPermit2",
+        args: [activeWei]
+      });
+
+      // MiniKit 2.0.3 requires `transactions` (plural) with encoded `{ to, data }` calldata
       const result: any = await MiniKit.sendTransaction({
         chainId: 480,
-        transaction: [
+        transactions: [
           {
-            address: PERMIT2_ADDRESS,
-            abi: PERMIT2_APPROVE_ABI,
-            functionName: 'approve',
-            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, 0]
+            to: PERMIT2_ADDRESS,
+            data: approveData
           },
           {
-            address: VAULT_ADDRESS,
-            abi: VAULT_ABI,
-            functionName: 'depositWldPermit2',
-            args: [amountWei]
+            to: VAULT_ADDRESS,
+            data: depositData
           }
         ]
       });
@@ -427,14 +437,18 @@ export default function Home() {
     try {
       if (!MiniKit.isInstalled() || !VAULT_ADDRESS) return;
 
+      const withdrawData = encodeFunctionData({
+        abi: VAULT_ABI,
+        functionName: "withdrawAll",
+        args: []
+      });
+
       const result: any = await MiniKit.sendTransaction({
         chainId: 480,
-        transaction: [
+        transactions: [
           {
-            address: VAULT_ADDRESS,
-            abi: VAULT_ABI,
-            functionName: 'withdrawAll',
-            args: []
+            to: VAULT_ADDRESS,
+            data: withdrawData
           }
         ]
       });
