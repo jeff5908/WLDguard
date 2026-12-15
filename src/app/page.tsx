@@ -5,22 +5,19 @@ import { MiniKit } from '@worldcoin/minikit-js';
 import { TrendingUp, History, Loader2, Radar } from 'lucide-react'; 
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003";
-const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 const WORLDCHAIN_RPC = "https://worldchain-mainnet.g.alchemy.com/public";
 const VAULT_ADDRESS = (
   process.env.NEXT_PUBLIC_VAULT_ADDRESS || "0x3319e3e0d1be8190E79567048CAb7883E923CFe9"
 ).trim();
 
-const PERMIT2_APPROVE_ABI = [
+const ERC20_APPROVE_ABI = [
   {
     inputs: [
-      { name: "token", type: "address" },
       { name: "spender", type: "address" },
-      { name: "amount", type: "uint160" },
-      { name: "expiration", type: "uint48" }
+      { name: "amount", type: "uint256" }
     ],
     name: "approve",
-    outputs: [],
+    outputs: [{ name: "", type: "bool" }],
     stateMutability: "nonpayable",
     type: "function"
   }
@@ -29,7 +26,7 @@ const PERMIT2_APPROVE_ABI = [
 const VAULT_ABI = [
   {
     inputs: [{ name: "amount", type: "uint256" }],
-    name: "depositWldPermit2",
+    name: "depositWld",
     outputs: [],
     stateMutability: "nonpayable",
     type: "function"
@@ -346,7 +343,7 @@ export default function Home() {
 
       const activeAddress = MiniKit.walletAddress || localStorage.getItem('wldguard_address');
       if (!activeAddress) {
-        setTxError("Wallet address not found. Please reconnect.");
+        setTxError("Wallet address not found. Tap Disconnect and verify again.");
         setIsLoading(false);
         return;
       }
@@ -355,27 +352,27 @@ export default function Home() {
       const activeWei = (onChainWei * 60n) / 100n;
 
       if (activeWei <= 0n) {
-        setTxError("Insufficient on-chain WLD balance in World App wallet.");
+        setTxError(`Insufficient on-chain WLD (${Number(onChainWei) / 1e18} WLD) in ${activeAddress.slice(0, 6)}...${activeAddress.slice(-4)}.`);
         setIsLoading(false);
         return;
       }
 
       const amountWei = activeWei.toString();
 
-      // World MiniKit Permit2 Allowance Transfer:
-      // World App auto-approves WLD to Permit2 during execution; expiration MUST be "0".
+      // Direct ERC-20 approve + depositWld on WLDguardVault (0x3319e3e0...CFe9),
+      // supported natively by World MiniKit v2 without Permit2 intermediary.
       const result = await MiniKit.commandsAsync.sendTransaction({
         transaction: [
           {
-            address: PERMIT2_ADDRESS,
-            abi: PERMIT2_APPROVE_ABI,
+            address: WLD_TOKEN_ADDRESS,
+            abi: ERC20_APPROVE_ABI,
             functionName: 'approve',
-            args: [WLD_TOKEN_ADDRESS, VAULT_ADDRESS, amountWei, "0"]
+            args: [VAULT_ADDRESS, amountWei]
           },
           {
             address: VAULT_ADDRESS,
             abi: VAULT_ABI,
-            functionName: 'depositWldPermit2',
+            functionName: 'depositWld',
             args: [amountWei]
           }
         ]
@@ -402,7 +399,7 @@ export default function Home() {
         setSuccessMsg(`Success! ${depositedWld.toFixed(4)} WLD (60%) deposited into your non-custodial vault while ${retainedWld.toFixed(4)} WLD (40%) stays in your wallet.`);
         setIntentProposal(null);
       } else {
-        setTxError(`Transaction not completed (${payload?.error_code || payload?.status || 'rejected'}).`);
+        setTxError(`Rejected (${payload?.error_code || payload?.status || 'unknown'}) | Vault: ${VAULT_ADDRESS.slice(0, 6)}...${VAULT_ADDRESS.slice(-4)} | Amt: ${(Number(activeWei) / 1e18).toFixed(4)} WLD`);
       }
     } catch (error: any) {
       console.error("Vault deposit error:", error);
