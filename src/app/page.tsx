@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { MiniKit, Permission } from '@worldcoin/minikit-js';
 import { encodeFunctionData } from 'viem';
-import { TrendingUp, History, Loader2, Radar, Bell } from 'lucide-react'; 
+import { TrendingUp, History, Loader2, Radar, Bell } from 'lucide-react';
 
 const WLD_TOKEN_ADDRESS = "0x2cFc85d8E48F8EAB294be644d9E25C3030863003" as const;
 const PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3" as const;
@@ -499,11 +499,11 @@ export default function Home() {
         ]
       });
 
-      const txData = result?.data || result?.finalPayload;
-      if (result?.executedWith === "minikit" && txData?.status === "success") {
-        const txProof = txData.userOpHash || txData.transaction_id || "onchain_vault_deposit";
+      const txData = result?.finalPayload || result?.data;
+      if (txData?.status === "success") {
+        const txProof = txData.transaction_id || txData.userOpHash || "onchain_vault_deposit";
         
-        await fetch('/api/intent', {
+        const intentSaveRes = await fetch('/api/intent', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -513,6 +513,12 @@ export default function Home() {
                 amountWei: amountWei
             })
         });
+
+        if (!intentSaveRes.ok) {
+          const errDetail = await intentSaveRes.text();
+          console.error("Failed to persist active intent in DB:", errDetail);
+          setTxError("Deposit succeeded on-chain, but vault sync failed. Refresh the app to sync.");
+        }
 
         await requestNotificationPermission(false);
 
@@ -561,8 +567,8 @@ export default function Home() {
         ]
       });
 
-      const txData = result?.data || result?.finalPayload;
-      if (result?.executedWith === "minikit" && txData?.status === "success") {
+      const txData = result?.finalPayload || result?.data;
+      if (txData?.status === "success") {
         setActiveIntent(null);
         setBalances(prev => ({
           ...prev,
@@ -631,7 +637,7 @@ export default function Home() {
         )}
       </div>
 
-      <div className="w-full max-w-md w-full">
+      <div className="w-full max-w-md">
         
         {/* STATE 1: THE STOREFRONT */}
         {!showTerms && !isVerified && (
