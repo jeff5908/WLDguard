@@ -569,6 +569,24 @@ export default function Home() {
 
       const txData = result?.finalPayload || result?.data;
       if (txData?.status === "success") {
+        const activeAddress = getConnectedAddress();
+        const txProof = txData.transaction_id || txData.userOpHash || "";
+
+        if (activeAddress) {
+          const dbRes = await fetch('/api/intent/withdraw', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              walletAddress: activeAddress,
+              txHash: txProof
+            })
+          });
+
+          if (!dbRes.ok) {
+            console.error("Failed to mark intent WITHDRAWN in DB:", await dbRes.text());
+          }
+        }
+
         setActiveIntent(null);
         setBalances(prev => ({
           ...prev,
