@@ -94,7 +94,7 @@ async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
     }
 
     const title = isSellWld
-        ? "WLDguard: 60% Protected in USDC"
+        ? "WLDguard: Protected in USDC"
         : "WLDguard: Re-Entered WLD";
 
     const message = isSellWld
