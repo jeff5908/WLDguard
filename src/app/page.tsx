@@ -709,14 +709,17 @@ export default function Home() {
                        }
                     }}
                  >
-                    <p className="font-bold text-white">1. Nature of the Service</p>
-                    <p>WLDguard is a non-custodial software interface. You retain full ownership and instant withdrawal rights over any tokens allocated to your WLDguard Vault position.</p>
+                    <p className="font-bold text-white">1. Nature of the Software</p>
+                    <p>WLDguard Software LLC provides a non-custodial software interface and automated relayer tool for World Chain. WLDguard Software LLC does not take custody of your funds, act as a broker, dealer, or fiduciary, or exercise discretionary control over your assets. You retain sole ownership and the right to withdraw tokens allocated to your WLDguard Software LLC Vault position at any time.</p>
                     
-                    <p className="font-bold text-white mt-4">2. No Investment Advice</p>
-                    <p>WLDguard provides impersonal, mathematically derived quantitative signals based on rolling market volatility. WLDguard does not provide personalized financial advice. You retain 100% discretion and must explicitly authorize every Intent.</p>
+                    <p className="font-bold text-white mt-4">2. Non-Discretionary Automated Cycle (Standing Instruction)</p>
+                    <p>When you activate the 60/40 Vault, you submit a single, user-initiated standing instruction authorizing WLDguard Software LLC’s automated relayer software to execute a continuous, two-way swap cycle on your active 60% tranche—rotating WLD to USDC when the live price exceeds the upper volatility band and rotating USDC back to WLD when it drops below the lower volatility band. Execution is governed strictly by impersonal, mathematically derived quantitative signals based on rolling market volatility and subject to an on-chain slippage cap. This cycle repeats automatically until you withdraw. Neither WLDguard Software LLC nor any individual uses discretion to choose trade timing, prices, or assets.</p>
+
+                    <p className="font-bold text-white mt-4">3. No Financial Advice &amp; Fees</p>
+                    <p>WLDguard Software LLC provides impersonal, mathematically derived quantitative signals based on rolling market volatility and software automation. WLDguard Software LLC does not provide financial, investment, legal, or tax advice. Each automated swap executed through the vault routes a 0.10% (10 bps) software fee to the WLDguard Software LLC treasury address.</p>
                     
-                    <p className="font-bold text-white mt-4">3. Assumption of Risk</p>
-                    <p>Cryptocurrency markets are highly volatile. By authorizing WLDguard to monitor and route your active tranche to decentralized exchanges (DEXs) or protocols, you acknowledge smart contract risks. WLDguard is not liable for financial losses.</p>
+                    <p className="font-bold text-white mt-4">4. Assumption of Risk &amp; Limitation of Liability</p>
+                    <p>Digital assets are highly volatile, and automated swaps may result in unfavorable execution prices, slippage, missed volatility bands, or financial loss compared to holding WLD passively. By interacting with the smart contract and routing swaps through decentralized exchanges (DEXs) and third-party liquidity aggregators, you acknowledge smart contract, oracle, network, and liquidity risks. To the fullest extent permitted by law, WLDguard Software LLC is not liable for any financial losses or missed executions.</p>
                     
                     <p className="text-xs text-slate-500 italic mt-6">*Scroll to the bottom to accept.</p>
                  </div>
@@ -964,6 +967,10 @@ export default function Home() {
                        </span>
                     </div>
                   </div>
+
+                  <p className="text-[11px] text-slate-400 leading-snug mb-3 px-1">
+                    By activating, you authorize a <strong className="text-slate-200">continuous, automated two-way cycle</strong> (sell WLD to USDC above the upper volatility band; re-buy WLD below the lower band) on your 60% vault tranche using impersonal, mathematically derived signals until you withdraw. Not financial advice • Non-custodial • 0.10% swap fee.
+                  </p>
                   
                   <button 
                     onClick={handleSignIntent}
