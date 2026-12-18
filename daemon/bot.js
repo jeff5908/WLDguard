@@ -9,9 +9,9 @@ const prisma = new PrismaClient();
 const RELAYER_PRIVATE_KEY = process.env.RELAYER_PRIVATE_KEY;
 const VAULT_ADDRESS = process.env.VAULT_ADDRESS;
 
-const TREASURY_WALLET = 
-    process.env.TREASURY_ADDRESS || 
-    process.env.TREASURY_WALLET_ADDRESS || 
+const TREASURY_WALLET =
+    process.env.TREASURY_ADDRESS ||
+    process.env.TREASURY_WALLET_ADDRESS ||
     "0x0000000000000000000000000000000000000000";
 
 const ZEROX_API_KEY = process.env.ZEROX_API_KEY;
@@ -19,7 +19,7 @@ const ZEROX_API_KEY = process.env.ZEROX_API_KEY;
 // World App Push Notification Configuration
 const WORLD_API_KEY = process.env.WORLD_API_KEY;
 const WORLD_APP_IDS = (
-    process.env.WORLD_APP_ID || 
+    process.env.WORLD_APP_ID ||
     "app_0881c30fd5dafbf26e91146ceed8b5d4"
 ).split(',').map(id => id.trim()).filter(Boolean);
 
@@ -137,198 +137,273 @@ async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
 }
 
 // --- Quant Math Functions ---
-function calculateSMA(prices, period) {
-    if (prices.length < period) return null;
-    const slice = prices.slice(-period);
-    return slice.reduce((acc, val) => acc + val, 0) / period;
-}
+function computeBands(closes, period = 20, multiplier = 2.0) {
+    if (!Array.isArray(closes) || closes.length < period || closes.some(v => !Number.isFinite(v) || v <= 0)) {
+        return null;
+    }
 
-function calculateStandardDeviation(prices, period, sma) {
-    if (prices.length < period) return null;
-    const slice = prices.slice(-period);
+    const slice = closes.slice(-period);
+    const sma = slice.reduce((acc, val) => acc + val, 0) / period;
     const variance = slice.reduce((acc, val) => acc + Math.pow(val - sma, 2), 0) / period;
-    return Math.sqrt(variance);
-}
+    const stdDev = Math.sqrt(variance);
 
-function calculateBollingerBands(prices, period = 20, multiplier = 2.0) {
-    const sma = calculateSMA(prices, period);
-    if (!sma) return null;
-    const stdDev = calculateStandardDeviation(prices, period, sma);
-    if (!stdDev) return null;
+    if (!Number.isFinite(sma) || !Number.isFinite(stdDev)) return null;
+
     return {
+        livePrice: slice[slice.length - 1],
         sma,
         upperBand: sma + (stdDev * multiplier),
         lowerBand: sma - (stdDev * multiplier)
     };
 }
 
-let historicalPrices = [];
-
-async function fetchLiveMarketData() {
-    try {
-        const response = await fetch('https://api.mexc.com/api/v3/klines?symbol=WLDUSDT&interval=60m&limit=20');
-        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-        const data = await response.json();
-        historicalPrices = data.map(candle => parseFloat(candle[4]));
-        return historicalPrices[historicalPrices.length - 1];
-    } catch (error) {
-        console.error("⚠️ Error fetching live WLD price:", error.message);
-        return null;
+async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
+    const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${url}`);
     }
+    return res.json();
 }
+
+// --- Market Data Fetcher (MEXC -> OKX -> KuCoin Fallback Chain) ---
+async function fetchLiveMarketData() {
+    // 1. Primary: MEXC
+    try {
+        const data = await fetchJsonWithTimeout(
+            'https://api.mexc.com/api/v3/klines?symbol=WLDUSDT&interval=60m&limit=20'
+        );
+        if (Array.isArray(data) && data.length >= 20) {
+            const closes = data.map(candle => parseFloat(candle[4]));
+            const bands = computeBands(closes);
+            if (bands) return { ...bands, source: 'mexc' };
+        }
+    } catch (err) {
+        console.warn(`⚠️ MEXC fetch failed: ${err.message}`);
+    }
+
+    // 2. Fallback: OKX (newest first -> reverse to chronological)
+    try {
+        const json = await fetchJsonWithTimeout(
+            'https://www.okx.com/api/v5/market/candles?instId=WLD-USDT&bar=1H&limit=20'
+        );
+        if (Array.isArray(json?.data) && json.data.length >= 20) {
+            const closes = [...json.data].reverse().map(candle => parseFloat(candle[4]));
+            const bands = computeBands(closes);
+            if (bands) return { ...bands, source: 'okx' };
+        }
+    } catch (err) {
+        console.warn(`⚠️ OKX fetch failed: ${err.message}`);
+    }
+
+    // 3. Fallback: KuCoin (newest first; index 2 is close price)
+    try {
+        const json = await fetchJsonWithTimeout(
+            'https://api.kucoin.com/api/v1/market/candles?type=1hour&symbol=WLD-USDT'
+        );
+        if (Array.isArray(json?.data) && json.data.length >= 20) {
+            const closes = [...json.data].slice(0, 20).reverse().map(candle => parseFloat(candle[2]));
+            const bands = computeBands(closes);
+            if (bands) return { ...bands, source: 'kucoin' };
+        }
+    } catch (err) {
+        console.warn(`⚠️ KuCoin fetch failed: ${err.message}`);
+    }
+
+    console.error("❌ All exchange market data feeds failed (MEXC, OKX, KuCoin).");
+    return null;
+}
+
+// --- Overlap Guard ---
+let isRunning = false;
 
 // --- The Core Bot Loop (Live Fire Vault Relayer) ---
 async function runMarketAnalysis() {
-    console.log(`\n[${new Date().toLocaleTimeString()}] 🤖 WLDguard Relayer Waking Up...`);
-    
-    const livePrice = await fetchLiveMarketData();
-
-    if (!livePrice || historicalPrices.length < 20) {
-        console.log("⏳ Waiting for sufficient market data...");
+    if (isRunning) {
+        console.log("⏳ Previous relayer cycle is still running. Skipping overlapping tick.");
         return;
     }
-    
-    console.log(`📊 Live WLD Price: $${livePrice.toFixed(3)}`);
 
-    const bands = calculateBollingerBands(historicalPrices, 20, 2.0);
-    if (!bands) return;
+    isRunning = true;
 
-    console.log(`📈 Upper Target: $${bands.upperBand.toFixed(3)} | 📉 Lower Target: $${bands.lowerBand.toFixed(3)}`);
+    try {
+        console.log(`\n[${new Date().toLocaleTimeString()}] 🤖 WLDguard Relayer Waking Up...`);
 
-    let triggerHit = false;
-    let isSellWld = false;
+        const market = await fetchLiveMarketData();
 
-    if (livePrice > bands.upperBand) {
-        triggerHit = true;
-        isSellWld = true;
-        console.log(`⚡ [RELAYER ACTION] WLD Price exceeded Upper Band ($${bands.upperBand.toFixed(3)}). Checking vault WLD balances to sell...`);
-    } else if (livePrice < bands.lowerBand) {
-        triggerHit = true;
-        isSellWld = false;
-        console.log(`⚡ [RELAYER ACTION] WLD Price dropped below Lower Band ($${bands.lowerBand.toFixed(3)}). Checking vault USDC balances to buy WLD...`);
-    } else {
-        console.log(`🛡️ Market Stable. Scanning for expired user intents and logging passive yield. Returning to sleep.`);
-    }
+        if (!market) {
+            console.log("⏳ Waiting for sufficient market data...");
+            return;
+        }
 
-    if (!triggerHit) return;
+        const { livePrice, upperBand, lowerBand, source } = market;
+        console.log(`📊 Live WLD Price: $${livePrice.toFixed(3)} (Source: ${source})`);
+        console.log(`📈 Upper Target: $${upperBand.toFixed(3)} | 📉 Lower Target: $${lowerBand.toFixed(3)}`);
 
-    let retries = 3;
-    while (retries > 0) {
-        try {
-            const activeIntents = await prisma.proposal.findMany({
-                where: { status: 'ACTIVE' },
-                include: { user: true }
-            });
+        let triggerHit = false;
+        let isSellWld = false;
 
-            if (activeIntents.length === 0) {
-                console.log(`📡 No active vault intents found. Waiting for next cycle.`);
-                return;
-            }
+        if (livePrice > upperBand) {
+            triggerHit = true;
+            isSellWld = true;
+            console.log(`⚡ [RELAYER ACTION] WLD Price exceeded Upper Band ($${upperBand.toFixed(3)}). Checking vault WLD balances to sell...`);
+        } else if (livePrice < lowerBand) {
+            triggerHit = true;
+            isSellWld = false;
+            console.log(`⚡ [RELAYER ACTION] WLD Price dropped below Lower Band ($${lowerBand.toFixed(3)}). Checking vault USDC balances to buy WLD...`);
+        } else {
+            console.log(`🛡️ Market Stable. Scanning for expired user intents and logging passive yield. Returning to sleep.`);
+        }
 
-            // Deduplicate by user wallet address so each enrolled user executes once per wave
-            const uniqueUsers = new Map();
-            for (const intent of activeIntents) {
-                if (intent.user?.walletAddress && !uniqueUsers.has(intent.user.walletAddress)) {
-                    uniqueUsers.set(intent.user.walletAddress, intent);
+        if (!triggerHit) return;
+
+        let retries = 3;
+        while (retries > 0) {
+            try {
+                const activeIntents = await prisma.proposal.findMany({
+                    where: { status: 'ACTIVE' },
+                    include: { user: true },
+                    orderBy: { createdAt: 'desc' }
+                });
+
+                if (activeIntents.length === 0) {
+                    console.log(`📡 No active vault intents found. Waiting for next cycle.`);
+                    return;
                 }
-            }
 
-            for (const [userWallet, intent] of uniqueUsers.entries()) {
-                try {
-                    const onChainBal = await publicClient.readContract({
-                        address: VAULT_ADDRESS,
-                        abi: VAULT_ABI,
-                        functionName: isSellWld ? 'wldBalance' : 'usdcBalance',
-                        args: [userWallet]
-                    });
-
-                    if (!onChainBal || onChainBal === 0n) {
-                        console.log(`⏭️ Skipping ${userWallet}: 0 ${isSellWld ? 'WLD' : 'USDC'} in vault for this leg.`);
-                        continue;
+                // Case-insensitive deduplication so each enrolled user executes once per wave
+                const uniqueUsers = new Map();
+                for (const intent of activeIntents) {
+                    const rawWallet = intent.user?.walletAddress;
+                    if (!rawWallet) continue;
+                    const key = rawWallet.trim().toLowerCase();
+                    if (!uniqueUsers.has(key)) {
+                        uniqueUsers.set(key, { wallet: rawWallet.trim(), intent });
                     }
-
-                    const sellTokenAddress = isSellWld ? WLD_TOKEN : USDC_TOKEN;
-                    const buyTokenAddress = isSellWld ? USDC_TOKEN : WLD_TOKEN;
-
-                    console.log(`⚡ Executing ${isSellWld ? 'SELL WLD -> USDC' : 'BUY WLD <- USDC'} for ${userWallet} (Amount: ${onChainBal.toString()})`);
-
-                    const params = new URLSearchParams({
-                        chainId: parseInt(CHAIN_ID),
-                        sellToken: sellTokenAddress,
-                        buyToken: buyTokenAddress,
-                        sellAmount: onChainBal.toString(),
-                        taker: VAULT_ADDRESS,
-                        swapFeeRecipient: TREASURY_WALLET,
-                        swapFeeBps: "10",
-                        swapFeeToken: sellTokenAddress,
-                    });
-
-                    const response = await fetch(`https://api.0x.org/swap/allowance-holder/quote?${params}`, {
-                        headers: {
-                            "0x-api-key": ZEROX_API_KEY || "",
-                            "0x-chain-id": CHAIN_ID,
-                            "0x-version": "v2"
-                        }
-                    });
-
-                    if (!response.ok) {
-                        const errorText = await response.text();
-                        console.error(`❌ 0x API Rejected Request (Status ${response.status}): ${errorText}`);
-                        continue;
-                    }
-
-                    const swapQuote = await response.json();
-
-                    if (!swapQuote.transaction || !swapQuote.buyAmount) {
-                        console.error(`❌ 0x API Missing Transaction Data:`, swapQuote);
-                        continue;
-                    }
-
-                    // 2% max slippage protection on-chain
-                    const minBuyAmount = (BigInt(swapQuote.buyAmount) * 98n) / 100n;
-
-                    const txHash = await walletClient.writeContract({
-                        address: VAULT_ADDRESS,
-                        abi: VAULT_ABI,
-                        functionName: 'executeWave',
-                        args: [
-                            userWallet,
-                            isSellWld,
-                            onChainBal,
-                            minBuyAmount,
-                            swapQuote.transaction.data
-                        ]
-                    });
-
-                    console.log(`✅ Vault Wave Executed On-Chain! TX Hash: ${txHash}`);
-
-                    await prisma.proposal.update({
-                        where: { id: intent.id },
-                        data: {
-                            description: `Last wave executed on-chain at $${livePrice.toFixed(3)}. TX: ${txHash}`,
-                            targetPrice: `$${(isSellWld ? bands.lowerBand : bands.upperBand).toFixed(3)}`
-                        }
-                    });
-
-                    await sendExecutionNotification(userWallet, isSellWld, livePrice);
-
-                } catch (err) {
-                    console.error(`❌ Vault Execution Error for ${userWallet}: ${err.message}`);
                 }
-            }
 
-            console.log(`🎉 Relayer Wave Cycle Complete.`);
-            break;
+                for (const { wallet: userWallet, intent } of uniqueUsers.values()) {
+                    try {
+                        const onChainBal = await publicClient.readContract({
+                            address: VAULT_ADDRESS,
+                            abi: VAULT_ABI,
+                            functionName: isSellWld ? 'wldBalance' : 'usdcBalance',
+                            args: [userWallet]
+                        });
 
-        } catch (error) {
-            retries -= 1;
-            console.log(`❌ Relayer cycle failed:`, error.message);
-            if (retries === 0) {
-                console.log(`⚠️ Max retries reached. Will attempt again next cycle.`);
-            } else {
-                await new Promise(res => setTimeout(res, 3000));
+                        if (!onChainBal || onChainBal === 0n) {
+                            console.log(`⏭️ Skipping ${userWallet}: 0 ${isSellWld ? 'WLD' : 'USDC'} in vault for this leg.`);
+                            continue;
+                        }
+
+                        const sellTokenAddress = isSellWld ? WLD_TOKEN : USDC_TOKEN;
+                        const buyTokenAddress = isSellWld ? USDC_TOKEN : WLD_TOKEN;
+
+                        console.log(`⚡ Executing ${isSellWld ? 'SELL WLD -> USDC' : 'BUY WLD <- USDC'} for ${userWallet} (Amount: ${onChainBal.toString()})`);
+
+                        const params = new URLSearchParams({
+                            chainId: parseInt(CHAIN_ID),
+                            sellToken: sellTokenAddress,
+                            buyToken: buyTokenAddress,
+                            sellAmount: onChainBal.toString(),
+                            taker: VAULT_ADDRESS,
+                            swapFeeRecipient: TREASURY_WALLET,
+                            swapFeeBps: "10",
+                            swapFeeToken: sellTokenAddress,
+                        });
+
+                        const response = await fetch(`https://api.0x.org/swap/allowance-holder/quote?${params}`, {
+                            headers: {
+                                "0x-api-key": ZEROX_API_KEY || "",
+                                "0x-chain-id": CHAIN_ID,
+                                "0x-version": "v2"
+                            }
+                        });
+
+                        if (!response.ok) {
+                            const errorText = await response.text();
+                            console.error(`❌ 0x API Rejected Request (Status ${response.status}): ${errorText}`);
+                            continue;
+                        }
+
+                        const swapQuote = await response.json();
+
+                        if (!swapQuote.transaction || !swapQuote.buyAmount) {
+                            console.error(`❌ 0x API Missing Transaction Data:`, swapQuote);
+                            continue;
+                        }
+
+                        // 2% max slippage protection on-chain
+                        const minBuyAmount = (BigInt(swapQuote.buyAmount) * 98n) / 100n;
+
+                        const txHash = await walletClient.writeContract({
+                            address: VAULT_ADDRESS,
+                            abi: VAULT_ABI,
+                            functionName: 'executeWave',
+                            args: [
+                                userWallet,
+                                isSellWld,
+                                onChainBal,
+                                minBuyAmount,
+                                swapQuote.transaction.data
+                            ]
+                        });
+
+                        console.log(`⏳ Wave broadcast (${txHash}). Waiting for on-chain confirmation...`);
+                        const txReceipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+
+                        if (txReceipt.status !== 'success') {
+                            console.error(`❌ Vault Wave REVERTED on-chain! TX Hash: ${txHash}`);
+                            continue;
+                        }
+
+                        console.log(`✅ Vault Wave Confirmed On-Chain! TX Hash: ${txHash}`);
+
+                        await prisma.$transaction([
+                            prisma.proposal.update({
+                                where: { id: intent.id },
+                                data: {
+                                    description: `Last wave executed on-chain at $${livePrice.toFixed(3)}. TX: ${txHash}`,
+                                    targetPrice: `$${(isSellWld ? lowerBand : upperBand).toFixed(3)}`
+                                }
+                            }),
+                            prisma.proposal.create({
+                                data: {
+                                    userId: intent.userId,
+                                    type: isSellWld ? 'SELL_INTENT' : 'BUY_INTENT',
+                                    description: `Executed on-chain at $${livePrice.toFixed(3)}. TX: ${txHash}`,
+                                    targetPrice: `$${livePrice.toFixed(3)}`,
+                                    expectedYield: intent.expectedYield || '',
+                                    signature: txHash,
+                                    status: 'EXECUTED_ON_CHAIN'
+                                }
+                            })
+                        ]);
+
+                        await sendExecutionNotification(userWallet, isSellWld, livePrice);
+
+                    } catch (err) {
+                        console.error(`❌ Vault Execution Error for ${userWallet}: ${err.message}`);
+                    }
+                }
+
+                console.log(`🎉 Relayer Wave Cycle Complete.`);
+                break;
+
+            } catch (error) {
+                retries -= 1;
+                console.log(`❌ Relayer cycle failed:`, error.message);
+                if (retries === 0) {
+                    console.log(`⚠️ Max retries reached. Will attempt again next cycle.`);
+                } else {
+                    await new Promise(res => setTimeout(res, 3000));
+                }
             }
         }
+    } finally {
+        isRunning = false;
     }
 }
 
