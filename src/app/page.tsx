@@ -282,7 +282,7 @@ export default function Home() {
             let vaultVal = 0;
             let vaultUsdcVal = 0;
             let wldPrice = 0;
-            const balanceRes = await fetch(`/api/balances?address=${address}`);
+            const balanceRes = await fetch(`/api/balances?address=${address}`, { cache: 'no-store' });
             if (balanceRes.ok) {
               const data = await balanceRes.json();
               vaultVal = data.vault || 0;
@@ -308,14 +308,16 @@ export default function Home() {
               totalWldEq
             });
 
-            const intentRes = await fetch(`/api/intent/active?address=${address}`);
+            const intentRes = await fetch(`/api/intent/active?address=${address}&timestamp=${Date.now()}`, {
+              cache: 'no-store'
+            });
             if (intentRes.ok) {
               const intentData = await intentRes.json();
               setActiveIntent(intentData.proposal || null);
               setLiveBand(intentData.liveBand || null);
             }
 
-            const receiptRes = await fetch(`/api/intent/receipt?address=${address}`);
+            const receiptRes = await fetch(`/api/intent/receipt?address=${address}`, { cache: 'no-store' });
             if (receiptRes.ok) {
               const receiptData = await receiptRes.json();
               setRecentReceipt(receiptData.receipt || null);
@@ -608,17 +610,18 @@ export default function Home() {
   const isVaultInUsdc = balances.vaultUsdc > 0.01 && balances.vault < 0.0001;
   const hasActiveVault = Boolean(activeIntent) || balances.vault > 0.0001 || isVaultInUsdc;
 
-  const formattedUpperBand = liveBand?.upperBand
-    ? `~$${Number(liveBand.upperBand).toFixed(3)}`
-    : activeIntent?.targetPrice
-    ? activeIntent.targetPrice.startsWith('~')
-      ? activeIntent.targetPrice
-      : `~${activeIntent.targetPrice}`
-    : '~$0.200';
+  const formatTargetFallback = (target?: string) => {
+    if (!target) return 'Syncing...';
+    return target.startsWith('~') ? target : `~${target}`;
+  };
 
-  const formattedLowerBand = liveBand?.lowerBand
+  const formattedUpperBand = liveBand?.upperBand != null
+    ? `~$${Number(liveBand.upperBand).toFixed(3)}`
+    : formatTargetFallback(activeIntent?.targetPrice);
+
+  const formattedLowerBand = liveBand?.lowerBand != null
     ? `~$${Number(liveBand.lowerBand).toFixed(3)}`
-    : '~$0.188';
+    : formatTargetFallback(activeIntent?.targetPrice);
 
   if (!isMounted) {
     return (
