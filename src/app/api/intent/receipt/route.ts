@@ -4,36 +4,43 @@ import { prisma } from '../../../../lib/prisma';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+const ETH_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const address = searchParams.get('address');
+  const rawAddress = searchParams.get('address');
 
-  if (!address) {
+  if (!rawAddress) {
     return NextResponse.json({ error: 'Address required' }, { status: 400 });
   }
 
+  const cleanAddress = rawAddress.trim().toLowerCase();
+  if (!ETH_ADDRESS_REGEX.test(cleanAddress)) {
+    return NextResponse.json({ error: 'Invalid wallet address' }, { status: 400 });
+  }
+
   try {
-    const user = await prisma.user.findUnique({
-      where: { walletAddress: address }
+    const user = await prisma.user.findFirst({
+      where: {
+        walletAddress: { equals: cleanAddress, mode: 'insensitive' },
+      },
     });
 
     if (!user) {
       return NextResponse.json({ receipt: null });
     }
 
-    // Find the most recently executed intent for this user
     const executedIntent = await prisma.proposal.findFirst({
       where: {
         userId: user.id,
-        status: 'EXECUTED_ON_CHAIN'
+        status: 'EXECUTED_ON_CHAIN',
       },
-      orderBy: { updatedAt: 'desc' } // Get the newest one
+      orderBy: { createdAt: 'desc' },
     });
 
     return NextResponse.json({ receipt: executedIntent });
-
   } catch (error: any) {
-    console.error("Receipt Fetch Error:", error.message);
-    return NextResponse.json({ receipt: null }); 
+    console.error('Receipt Fetch Error:', error?.message || error);
+    return NextResponse.json({ error: 'Database error', receipt: null }, { status: 500 });
   }
 }
