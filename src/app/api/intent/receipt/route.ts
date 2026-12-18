@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const ETH_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
+const RECEIPT_WINDOW_HOURS = 72; // Change to 24 or 48 if preferred
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -18,6 +19,8 @@ export async function GET(req: Request) {
   if (!ETH_ADDRESS_REGEX.test(cleanAddress)) {
     return NextResponse.json({ error: 'Invalid wallet address' }, { status: 400 });
   }
+
+  const cutoff = new Date(Date.now() - RECEIPT_WINDOW_HOURS * 60 * 60 * 1000);
 
   try {
     const user = await prisma.user.findFirst({
@@ -34,6 +37,7 @@ export async function GET(req: Request) {
       where: {
         userId: user.id,
         status: 'EXECUTED_ON_CHAIN',
+        createdAt: { gte: cutoff },
       },
       orderBy: { createdAt: 'desc' },
     });
