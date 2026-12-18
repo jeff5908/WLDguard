@@ -95,7 +95,7 @@ async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
 
     const title = isSellWld
         ? "WLDguard: Protected in USDC"
-        : "WLDguard: Re-Entered WLD";
+        : "WLDguard: Bought Back WLD";
 
     const message = isSellWld
         ? `Volatility ceiling hit at $${livePrice.toFixed(3)}. Your 60% active tranche rotated into USDC while 40% stays in WLD.`
