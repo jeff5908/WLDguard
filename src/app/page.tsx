@@ -74,6 +74,7 @@ async function fetchOnChainWldWei(walletAddress: string): Promise<bigint> {
   return BigInt(json.result);
 }
 
+// Shown on Storefront (Intro / Onboarding)
 const AlphaChart = () => {
   const [activePoint, setActivePoint] = useState<number | null>(null);
   const data = [
@@ -147,6 +148,264 @@ const AlphaChart = () => {
               <span className="text-[10px] text-slate-500 font-mono tracking-tight">{data[activePoint].passive} WLD</span>
             </div>
           </div>
+        )}
+      </div>
+      <p className="text-[10px] text-slate-500 mt-3 text-center">
+        Historical backtest simulation — past results do not guarantee future returns.
+      </p>
+    </div>
+  );
+};
+
+// Shown inside Private Dashboard after sign-up
+type PerfPoint = {
+  timestamp: string;
+  wldguardPct: number;
+  passivePct: number;
+  wldguardUsd: number;
+  passiveUsd: number;
+  usdcReserve: number;
+  wldPrice: number;
+};
+
+type PerfSummary = {
+  wldguardPct: number;
+  passivePct: number;
+  spreadPct: number;
+  latestUsd: number;
+  latestUsdcReserve: number;
+  latestPrice: number;
+};
+
+const LivePerformanceChart = ({
+  walletAddress,
+  hasActiveVault,
+}: {
+  walletAddress: string | null;
+  hasActiveVault: boolean;
+}) => {
+  const [scope, setScope] = useState<'protocol' | 'user'>(hasActiveVault ? 'user' : 'protocol');
+  const [range, setRange] = useState<'24h' | '7d' | '30d' | 'all'>('7d');
+  const [series, setSeries] = useState<PerfPoint[]>([]);
+  const [wavesCount, setWavesCount] = useState<number>(0);
+  const [summary, setSummary] = useState<PerfSummary>({
+    wldguardPct: 0,
+    passivePct: 0,
+    spreadPct: 0,
+    latestUsd: 0,
+    latestUsdcReserve: 0,
+    latestPrice: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [activePoint, setActivePoint] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setActivePoint(null);
+      try {
+        const qs =
+          scope === 'user' && walletAddress
+            ? `scope=user&wallet=${encodeURIComponent(walletAddress)}&range=${range}`
+            : `scope=protocol&range=${range}`;
+        const res = await fetch(`/api/performance?${qs}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!cancelled) {
+          setSeries(Array.isArray(json.series) ? json.series : []);
+          setWavesCount(json.wavesCount || 0);
+          if (json.summary) setSummary(json.summary);
+        }
+      } catch (err) {
+        console.error('Failed to load live performance:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, range, walletAddress]);
+
+  const width = 400;
+  const height = 100;
+  const padY = 12;
+
+  const allPcts = series.flatMap((p) => [p.wldguardPct, p.passivePct]);
+  const minPct = allPcts.length ? Math.min(...allPcts, 0) : -5;
+  const maxPct = allPcts.length ? Math.max(...allPcts, 0) : 5;
+  const span = Math.max(maxPct - minPct, 0.5);
+
+  const toX = (i: number) =>
+    series.length <= 1 ? width : (i / (series.length - 1)) * width;
+  const toY = (pct: number) =>
+    height - padY - ((pct - minPct) / span) * (height - padY * 2);
+
+  const wgPath = series
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${toX(i).toFixed(1)},${toY(p.wldguardPct).toFixed(1)}`)
+    .join(' ');
+  const passivePath = series
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${toX(i).toFixed(1)},${toY(p.passivePct).toFixed(1)}`)
+    .join(' ');
+  const areaPath =
+    series.length > 1
+      ? `${wgPath} L${width},${height} L0,${height} Z`
+      : '';
+
+  const formatPct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
+  const spreadPositive = summary.spreadPct >= 0;
+
+  return (
+    <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl shadow-2xl relative overflow-hidden w-full">
+      <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-500/5 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none"></div>
+
+      {/* Scope Toggle */}
+      <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="inline-flex bg-slate-950 border border-slate-800 p-1 rounded-full">
+          <button
+            onClick={() => setScope('protocol')}
+            className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+              scope === 'protocol'
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            All WLDguard
+          </button>
+          <button
+            onClick={() => setScope('user')}
+            className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+              scope === 'user'
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            My Vault
+          </button>
+        </div>
+
+        {/* Range Selector */}
+        <div className="inline-flex items-center gap-1">
+          {(['24h', '7d', '30d', 'all'] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => setRange(r)}
+              className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold uppercase transition-all ${
+                range === r
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Headline KPI */}
+      <div className="mb-6">
+        <h2 className="text-xs font-semibold text-slate-400 mb-1">
+          {scope === 'protocol' ? 'Live Protocol Index (% ROI)' : 'My Vault Performance (% ROI)'}
+        </h2>
+        <div className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
+          <span className={summary.wldguardPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+            {formatPct(summary.wldguardPct)}
+          </span>
+          <span className="text-xs font-mono font-semibold text-slate-400">
+            (<span className={spreadPositive ? 'text-emerald-400' : 'text-amber-400'}>
+              {formatPct(summary.spreadPct)}
+            </span> vs Hold)
+          </span>
+        </div>
+        <p className="text-[11px] font-mono text-slate-400 mt-1">
+          {scope === 'protocol'
+            ? `${wavesCount} on-chain wave${wavesCount === 1 ? '' : 's'} settled`
+            : summary.latestUsd > 0
+            ? `$${summary.latestUsd.toFixed(2)} USD • $${summary.latestUsdcReserve.toFixed(2)} USDC protected`
+            : 'No snapshots recorded yet'}
+        </p>
+      </div>
+
+      {/* Chart Area */}
+      <div className="relative w-full h-24">
+        {loading ? (
+          <div className="w-full h-full bg-slate-800/40 rounded-xl animate-pulse" />
+        ) : series.length < 2 ? (
+          <div className="w-full h-full flex items-center justify-center rounded-xl border border-dashed border-slate-800 text-center px-4">
+            <p className="text-xs text-slate-400">
+              {scope === 'user' && !hasActiveVault
+                ? 'Activate your 60/40 vault below to start tracking your live % ROI curve.'
+                : 'Live tracking is accumulating hourly snapshots. Check back shortly.'}
+            </p>
+          </div>
+        ) : (
+          <>
+            <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-full overflow-visible absolute inset-0">
+              <defs>
+                <linearGradient id="liveGreenGlow" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.45" />
+                  <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path d="M0,25 L400,25 M0,50 L400,50 M0,75 L400,75" stroke="#1e293b" strokeWidth="1" strokeDasharray="4 4" />
+              <path d={passivePath} fill="none" stroke="#475569" strokeWidth="2" strokeDasharray="4 4" />
+              <path d={areaPath} fill="url(#liveGreenGlow)" />
+              <path d={wgPath} fill="none" stroke="#10b981" strokeWidth="3" />
+              <circle
+                cx={toX(series.length - 1)}
+                cy={toY(series[series.length - 1].wldguardPct)}
+                r="4"
+                fill="#34d399"
+                className="animate-pulse"
+              />
+              <text x="400" y={height - 2} className="text-[8px] fill-slate-500" textAnchor="end">Passive</text>
+              <text x="400" y="10" className="text-[8px] fill-emerald-500 font-bold tracking-wide" textAnchor="end">WLDguard</text>
+            </svg>
+
+            <div className="absolute inset-0 flex w-full h-full">
+              {series.map((point, index) => (
+                <div
+                  key={`${point.timestamp}-${index}`}
+                  className="flex-1 h-full z-10 cursor-pointer"
+                  onMouseEnter={() => setActivePoint(index)}
+                  onMouseLeave={() => setActivePoint(null)}
+                  onTouchStart={() => setActivePoint(index)}
+                />
+              ))}
+            </div>
+
+            {activePoint !== null && series[activePoint] && (
+              <div
+                className="absolute z-20 bg-slate-800 border border-slate-700 p-2.5 rounded-lg shadow-2xl pointer-events-none transition-all duration-75 min-w-[155px] whitespace-nowrap"
+                style={{
+                  left: `${(activePoint / Math.max(series.length - 1, 1)) * 100}%`,
+                  top: '-10px',
+                  transform: `translateX(${activePoint > series.length * 0.6 ? '-100%' : '0'})`,
+                  marginLeft: activePoint > series.length * 0.6 ? '-10px' : '10px',
+                }}
+              >
+                <p className="text-[10px] text-slate-400 font-bold mb-1.5 uppercase tracking-wider border-b border-slate-700 pb-1">
+                  {new Date(series[activePoint].timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} • ${series[activePoint].wldPrice.toFixed(3)}
+                </p>
+                <div className="flex justify-between items-center mb-1 gap-3">
+                  <span className="text-[11px] text-emerald-400 font-bold">WLDguard</span>
+                  <span className="text-[11px] text-emerald-400 font-mono">{formatPct(series[activePoint].wldguardPct)}</span>
+                </div>
+                <div className="flex justify-between items-center gap-3">
+                  <span className="text-[10px] text-slate-400">Passive</span>
+                  <span className="text-[10px] text-slate-400 font-mono">{formatPct(series[activePoint].passivePct)}</span>
+                </div>
+                {scope === 'user' && (
+                  <div className="flex justify-between items-center gap-3 mt-1 pt-1 border-t border-slate-700/70">
+                    <span className="text-[10px] text-slate-400">Value</span>
+                    <span className="text-[10px] text-white font-mono">${series[activePoint].wldguardUsd.toFixed(2)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -764,7 +1023,10 @@ export default function Home() {
         {isVerified && (
           <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-5">
             
-            <AlphaChart />
+            <LivePerformanceChart
+              walletAddress={walletAddress}
+              hasActiveVault={hasActiveVault}
+            />
 
             <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl shadow-2xl">
               <div className="flex justify-between items-center mb-2">
