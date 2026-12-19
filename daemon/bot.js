@@ -86,6 +86,125 @@ const walletClient = createWalletClient({
     transport: RPC_URL ? http(RPC_URL) : http()
 });
 
+// --- Performance Snapshot Helper (non-blocking) ---
+let lastSnapshotAt = 0;
+const SNAPSHOT_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+
+async function recordProtocolAndUserSnapshots(livePrice, force = false) {
+    const now = Date.now();
+    if (!force && now - lastSnapshotAt < SNAPSHOT_INTERVAL_MS) return;
+
+    try {
+        // 1. PROTOCOL_INDEX (virtual $1,000 Dynamic 60/40 vault anchored to first recorded snapshot)
+        const firstIdx = await prisma.portfolioSnapshot.findFirst({
+            where: { scope: 'PROTOCOL_INDEX' },
+            orderBy: { createdAt: 'asc' }
+        });
+
+        const passiveIdxValue = firstIdx
+            ? (1000 / firstIdx.wldPrice) * livePrice
+            : 1000;
+
+        // Track virtual 60/40 split value from latest WaveEvent state
+        const latestWave = await prisma.waveEvent.findFirst({
+            orderBy: { createdAt: 'desc' }
+        });
+
+        let wldguardIdxValue = passiveIdxValue;
+        let usdcReserveIdx = 0;
+
+        if (firstIdx) {
+            const lastIdx = await prisma.portfolioSnapshot.findFirst({
+                where: { scope: 'PROTOCOL_INDEX' },
+                orderBy: { createdAt: 'desc' }
+            });
+            const prevPrice = lastIdx?.wldPrice || firstIdx.wldPrice;
+            const prevVal = lastIdx?.wldguardValue || 1000;
+            const inUsdc = latestWave?.waveAction === 'SELL';
+            const staticWldValue = (prevVal * 0.4) * (livePrice / prevPrice);
+            const activeTrancheValue = inUsdc
+                ? (prevVal * 0.6)
+                : (prevVal * 0.6) * (livePrice / prevPrice);
+            wldguardIdxValue = staticWldValue + activeTrancheValue;
+            usdcReserveIdx = inUsdc ? (prevVal * 0.6) : 0;
+        }
+
+        await prisma.portfolioSnapshot.create({
+            data: {
+                scope: 'PROTOCOL_INDEX',
+                wldPrice: livePrice,
+                wldguardValue: Number(wldguardIdxValue.toFixed(4)),
+                passiveValue: Number(passiveIdxValue.toFixed(4)),
+                usdcReserve: Number(usdcReserveIdx.toFixed(4))
+            }
+        });
+
+        // 2. Per-user snapshots for active enrolled wallets
+        const activeIntents = await prisma.proposal.findMany({
+            where: { status: 'ACTIVE' },
+            include: { user: true },
+            orderBy: { createdAt: 'desc' }
+        });
+
+        const seenWallets = new Set();
+        for (const intent of activeIntents) {
+            const rawWallet = intent.user?.walletAddress;
+            if (!rawWallet) continue;
+            const key = rawWallet.trim().toLowerCase();
+            if (seenWallets.has(key)) continue;
+            seenWallets.add(key);
+
+            try {
+                const [wldRaw, usdcRaw] = await Promise.all([
+                    publicClient.readContract({
+                        address: VAULT_ADDRESS,
+                        abi: VAULT_ABI,
+                        functionName: 'wldBalance',
+                        args: [rawWallet.trim()]
+                    }),
+                    publicClient.readContract({
+                        address: VAULT_ADDRESS,
+                        abi: VAULT_ABI,
+                        functionName: 'usdcBalance',
+                        args: [rawWallet.trim()]
+                    })
+                ]);
+
+                const vaultWld = Number(wldRaw || 0n) / 1e18;
+                const vaultUsdc = Number(usdcRaw || 0n) / 1e6;
+                const currentUsd = vaultWld * livePrice + vaultUsdc;
+                if (currentUsd <= 0.01) continue;
+
+                const firstUserSnap = await prisma.portfolioSnapshot.findFirst({
+                    where: { scope: key },
+                    orderBy: { createdAt: 'asc' }
+                });
+
+                const passiveUserUsd = firstUserSnap
+                    ? (firstUserSnap.wldguardValue / firstUserSnap.wldPrice) * livePrice
+                    : currentUsd;
+
+                await prisma.portfolioSnapshot.create({
+                    data: {
+                        scope: key,
+                        wldPrice: livePrice,
+                        wldguardValue: Number(currentUsd.toFixed(4)),
+                        passiveValue: Number(passiveUserUsd.toFixed(4)),
+                        usdcReserve: Number(vaultUsdc.toFixed(4))
+                    }
+                });
+            } catch (userErr) {
+                console.warn(`⚠️ User snapshot skipped (${key}): ${userErr.message}`);
+            }
+        }
+
+        lastSnapshotAt = now;
+        console.log(`📸 Performance snapshots recorded (${seenWallets.size} active wallets).`);
+    } catch (err) {
+        console.warn(`⚠️ Performance snapshot error (non-fatal): ${err.message}`);
+    }
+}
+
 // --- World App Push Notification Helper ---
 async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
     if (!WORLD_API_KEY) {
@@ -242,6 +361,9 @@ async function runMarketAnalysis() {
         console.log(`📊 Live WLD Price: $${livePrice.toFixed(3)} (Source: ${source})`);
         console.log(`📈 Upper Target: $${upperBand.toFixed(3)} | 📉 Lower Target: $${lowerBand.toFixed(3)}`);
 
+        // Record hourly performance snapshots silently (non-blocking)
+        await recordProtocolAndUserSnapshots(livePrice, false);
+
         let triggerHit = false;
         let isSellWld = false;
 
@@ -283,6 +405,10 @@ async function runMarketAnalysis() {
                         uniqueUsers.set(key, { wallet: rawWallet.trim(), intent });
                     }
                 }
+
+                let waveUserCount = 0;
+                let waveTotalUsd = 0;
+                let lastWaveTxHash = null;
 
                 for (const { wallet: userWallet, intent } of uniqueUsers.values()) {
                     try {
@@ -361,6 +487,13 @@ async function runMarketAnalysis() {
 
                         console.log(`✅ Vault Wave Confirmed On-Chain! TX Hash: ${txHash}`);
 
+                        const approxUsd = isSellWld
+                            ? (Number(onChainBal) / 1e18) * livePrice
+                            : Number(onChainBal) / 1e6;
+                        waveUserCount += 1;
+                        waveTotalUsd += approxUsd;
+                        lastWaveTxHash = txHash;
+
                         await prisma.$transaction([
                             prisma.proposal.update({
                                 where: { id: intent.id },
@@ -386,6 +519,25 @@ async function runMarketAnalysis() {
 
                     } catch (err) {
                         console.error(`❌ Vault Execution Error for ${userWallet}: ${err.message}`);
+                    }
+                }
+
+                // Persist consolidated WaveEvent + immediate post-wave snapshot if at least 1 wallet executed
+                if (waveUserCount > 0) {
+                    try {
+                        await prisma.waveEvent.create({
+                            data: {
+                                waveAction: isSellWld ? 'SELL' : 'BUY',
+                                triggerPrice: livePrice,
+                                execPrice: livePrice,
+                                userCount: waveUserCount,
+                                totalVolume: Number(waveTotalUsd.toFixed(2)),
+                                txHash: lastWaveTxHash
+                            }
+                        });
+                        await recordProtocolAndUserSnapshots(livePrice, true);
+                    } catch (logErr) {
+                        console.warn(`⚠️ WaveEvent logging skipped (non-fatal): ${logErr.message}`);
                     }
                 }
 
