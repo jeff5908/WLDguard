@@ -64,3 +64,30 @@ model Trade {
   
   createdAt     DateTime @default(now())
 }
+
+// 4. WaveEvent Model: Logs each settled on-chain relayer wave
+model WaveEvent {
+  id           String   @id @default(uuid())
+  waveAction   String   // "BUY" | "SELL"
+  triggerPrice Float
+  execPrice    Float
+  userCount    Int
+  totalVolume  Float    // Approximate USD volume swapped across vaults
+  txHash       String?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// 5. PortfolioSnapshot Model: Hourly & post-wave equity curve points
+model PortfolioSnapshot {
+  id            String   @id @default(uuid())
+  scope         String   // "PROTOCOL_INDEX" or lowercase wallet "0x..."
+  wldPrice      Float
+  wldguardValue Float    // Normalized $1,000 index for PROTOCOL_INDEX; actual USD for user
+  passiveValue  Float    // 100% static WLD benchmark value in USD
+  usdcReserve   Float    // USDC portion currently protected in vault
+  createdAt     DateTime @default(now())
+
+  @@index([scope, createdAt])
+}
