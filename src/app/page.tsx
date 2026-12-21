@@ -579,7 +579,14 @@ export default function Home() {
             const receiptRes = await fetch(`/api/intent/receipt?address=${address}`, { cache: 'no-store' });
             if (receiptRes.ok) {
               const receiptData = await receiptRes.json();
-              setRecentReceipt(receiptData.receipt || null);
+              const receipt = receiptData.receipt || null;
+              if (receipt) {
+                const receiptKey = receipt.id || receipt.signature || `${receipt.targetPrice}-${receipt.description}`;
+                const dismissedKey = localStorage.getItem('wldguard_dismissed_receipt');
+                setRecentReceipt(dismissedKey === receiptKey ? null : receipt);
+              } else {
+                setRecentReceipt(null);
+              }
             }
           }
         } catch (error) {
@@ -1129,7 +1136,16 @@ export default function Home() {
                   </div>
 
                   <button 
-                    onClick={() => setRecentReceipt(null)}
+                    onClick={() => {
+                      if (recentReceipt) {
+                        const receiptKey =
+                          recentReceipt.id ||
+                          recentReceipt.signature ||
+                          `${recentReceipt.targetPrice}-${recentReceipt.description}`;
+                        localStorage.setItem('wldguard_dismissed_receipt', receiptKey);
+                      }
+                      setRecentReceipt(null);
+                    }}
                     className="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-3 rounded-xl transition-all shadow-lg active:scale-95"
                   >
                     Awesome!
