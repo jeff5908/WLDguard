@@ -856,12 +856,20 @@ export default function Home() {
         }
 
         setActiveIntent(null);
-        setBalances(prev => ({
-          ...prev,
-          liquid: prev.liquid + prev.vault,
-          vault: 0,
-          vaultUsdc: 0
-        }));
+        setBalances(prev => {
+          const newLiquid = prev.liquid + prev.vault;
+          const newTotal = newLiquid;
+          const newTotalUsd = prev.wldPriceUsd > 0 ? newTotal * prev.wldPriceUsd : 0;
+          return {
+            ...prev,
+            liquid: newLiquid,
+            vault: 0,
+            vaultUsdc: 0,
+            total: newTotal,
+            totalUsd: newTotalUsd,
+            totalWldEq: newTotal
+          };
+        });
         setSuccessMsg("Withdrawn! 100% of your active vault WLD and USDC has been returned to your World App wallet.");
       } else {
         setTxError(`Withdrawal not completed (${txData?.error_code || txData?.status || 'rejected'}).`);
