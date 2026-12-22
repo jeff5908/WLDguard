@@ -285,13 +285,26 @@ async function sendExecutionNotification(userWallet, isSellWld, livePrice) {
                 })
             });
 
-            if (res.ok) {
-                console.log(`📲 Push notification sent to ${userWallet} (${appId})`);
-                return;
-            } else {
-                const errText = await res.text();
-                console.warn(`⚠️ Push notification attempt (${appId}) returned ${res.status}: ${errText}`);
+            const bodyText = await res.text();
+            if (!res.ok) {
+                console.warn(`⚠️ Push notification attempt (${appId}) returned ${res.status}: ${bodyText}`);
+                continue;
             }
+
+            let parsed = null;
+            try {
+                parsed = JSON.parse(bodyText);
+            } catch {
+                // Keep raw text logged below if non-JSON
+            }
+
+            const delivery = Array.isArray(parsed?.result) ? parsed.result[0] : null;
+            if (delivery?.sent === true) {
+                console.log(`📲 Push notification delivered to ${userWallet} (${appId})`);
+                return;
+            }
+
+            console.warn(`⚠️ Push notification (${appId}) returned HTTP 200 but not delivered: ${bodyText}`);
         } catch (err) {
             console.warn(`⚠️ Push notification network error (${appId}): ${err.message}`);
         }
